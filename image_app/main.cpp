@@ -1,3 +1,6 @@
+#include "VideoDownloader.hpp"
+#include "VideoFrameExtractor.hpp"
+
 #include <stable-diffusion.h>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -117,6 +120,42 @@ public:
 
 int main(int argc, char** argv) try
 {
+    if (argc >= 2 && std::string(argv[1]) == "download")
+    {
+        if (argc < 3 || argc > 4)
+        {
+            std::cerr << "Usage: " << argv[0]
+                      << " download URL [OUTPUT_DIR]\n";
+            return 1;
+        }
+
+        const fs::path output_dir = argc > 3
+            ? argv[3]
+            : "/mnt/d/image_gen/input_video";
+
+        return VideoDownloader::download(argv[2], output_dir);
+    }
+
+    if (argc >= 2 && std::string(argv[1]) == "extract")
+    {
+        if (argc < 3 || argc > 5)
+        {
+            std::cerr << "Usage: " << argv[0]
+                      << " extract VIDEO [OUTPUT_DIR] [FPS]\n";
+            return 1;
+        }
+
+        const fs::path input_video = argv[2];
+
+        const fs::path output_dir = argc > 3
+            ? fs::path(argv[3])
+            : fs::path("/mnt/d/image_gen/input_image") / input_video.stem();
+
+        const int fps = argc > 4 ? std::stoi(argv[4]) : 24;
+
+        return VideoFrameExtractor::extract(input_video, output_dir, fps);
+    }
+
     if (argc < 3 || argc > 6)
     {
         std::cerr << "Usage: " << argv[0]
