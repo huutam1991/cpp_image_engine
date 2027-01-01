@@ -239,11 +239,72 @@ install_stable_diffusion_if_missing() {
     fi
 }
 
+# HTTP server: pinned, header-only, installed inside this project.
+install_cpp_httplib_if_missing() {
+    local version="0.62.0"
+    local header="$INSTALL_FOLDER/include/httplib.h"
+    local marker='^[[:space:]]*#[[:space:]]*define[[:space:]]+CPPHTTPLIB_VERSION[[:space:]]+"0\.62\.0"'
+
+    if [[ -s "$header" ]] && grep -Eq "$marker" "$header"; then
+        echo "[✔] cpp-httplib v$version is already installed."
+        return
+    fi
+
+    echo "[Installing] cpp-httplib v$version"
+    mkdir -p "$(dirname "$header")"
+
+    (
+        local tmp
+        tmp="$(mktemp "$header.XXXXXX")"
+        trap 'rm -f "$tmp"' EXIT
+
+        curl -fsSL --retry 3 \
+            "https://raw.githubusercontent.com/yhirose/cpp-httplib/v$version/httplib.h" \
+            -o "$tmp"
+
+        grep -Eq "$marker" "$tmp"
+        chmod 0644 "$tmp"
+        mv -f "$tmp" "$header"
+    )
+}
+
+# JSON: official single header, verified against the release SHA-256.
+install_nlohmann_json_if_missing() {
+    local version="3.12.0"
+    local header="$INSTALL_FOLDER/include/nlohmann/json.hpp"
+    local checksum="aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63"
+
+    if [[ -s "$header" ]] &&
+        printf '%s  %s\n' "$checksum" "$header" | sha256sum -c --status -; then
+        echo "[✔] nlohmann/json v$version is already installed."
+        return
+    fi
+
+    echo "[Installing] nlohmann/json v$version"
+    mkdir -p "$(dirname "$header")"
+
+    (
+        local tmp
+        tmp="$(mktemp "$header.XXXXXX")"
+        trap 'rm -f "$tmp"' EXIT
+
+        curl -fsSL --retry 3 \
+            "https://github.com/nlohmann/json/releases/download/v$version/json.hpp" \
+            -o "$tmp"
+
+        printf '%s  %s\n' "$checksum" "$tmp" | sha256sum -c -
+        chmod 0644 "$tmp"
+        mv -f "$tmp" "$header"
+    )
+}
+
 install_dependency_packages
 install_yt_dlp_if_missing
 install_js_runtime_if_missing
 install_cuda_if_missing
 install_stable_diffusion_if_missing
+install_cpp_httplib_if_missing
+install_nlohmann_json_if_missing
 
 echo
-echo "All image generation and video processing dependencies are ready."
+echo "All image generation, video processing and web server dependencies are ready."

@@ -13,8 +13,13 @@ set(SD_ROOT "${PROJECT_SOURCE_DIR}/third_party/install")
 find_path(SD_INCLUDE_DIR stable-diffusion.h HINTS "${SD_ROOT}/include" NO_DEFAULT_PATH REQUIRED)
 find_library(SD_LIBRARY NAMES stable-diffusion HINTS "${SD_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
 
+# Header-only web server dependencies installed by install_library.sh.
+find_path(HTTPLIB_INCLUDE_DIR NAMES httplib.h HINTS "${SD_ROOT}/include" NO_DEFAULT_PATH REQUIRED)
+find_path(NLOHMANN_JSON_INCLUDE_DIR NAMES nlohmann/json.hpp HINTS "${SD_ROOT}/include" NO_DEFAULT_PATH REQUIRED)
+
 file(GLOB_RECURSE SRC_FILES CONFIGURE_DEPENDS
     core/*.cpp core/*.c
+    server_app/*.cpp server_app/*.c
     image_app/*.cpp image_app/*.c
 )
 if(EXISTS "${PROJECT_SOURCE_DIR}/main.cpp")
@@ -27,7 +32,13 @@ endif()
 
 add_executable(${PROJECT_NAME} ${SRC_FILES})
 target_include_directories(${PROJECT_NAME} PRIVATE
-    core image_app "${SD_INCLUDE_DIR}" ${OpenCV_INCLUDE_DIRS}
+    core
+    server_app
+    image_app
+    "${SD_INCLUDE_DIR}"
+    "${HTTPLIB_INCLUDE_DIR}"
+    "${NLOHMANN_JSON_INCLUDE_DIR}"
+    ${OpenCV_INCLUDE_DIRS}
 )
 target_link_libraries(${PROJECT_NAME} PRIVATE
     "${SD_LIBRARY}"

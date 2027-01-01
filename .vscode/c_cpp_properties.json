@@ -5,6 +5,7 @@
             "includePath": [
                 "${workspaceFolder}/core",
                 "${workspaceFolder}/image_app",
+                "${workspaceFolder}/server_app",
                 "${workspaceFolder}/build/**",
                 "${workspaceFolder}/third_party/**",
                 "/usr/local/include/mongocxx/v_noabi",
