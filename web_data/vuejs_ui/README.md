@@ -47,3 +47,13 @@ Start the C++ server on port 8080, then in this directory run `npm run dev` and 
 TemporalConsistencyEngine and VideoAssembler are not implemented in the existing backend; the dashboard does not pretend to run them. All GPU work stays in C++.
 
 Job history is held in memory by the C++ server; restarting it clears jobs, not workspace files. Do not stop the server during an active job unless you intend to cancel it.
+
+## Frame sequence playback
+
+Open **Frame explorer**, select matching original and generated projects, then click **Playback**.
+
+- The player lists existing frame names, intersects both lists and separates them into contiguous ranges. Partial batch output works, and missing frames are never silently skipped.
+- The two canvases show the same numbered frame together. Default source FPS is 24; change it if extraction used another rate. Playback speed is independent. Use Play/Pause, frame steps, timeline, loop or click a scene to seek to its first available matched frame.
+- Decoded paired frames are buffered ahead (up to 16 pairs for long ranges, targeting about 192 MiB for cached decoded bitmaps; clips of 24 pairs or fewer can preload all frames within a roughly 384 MiB short-clip budget). Up to three pairs load concurrently; transient decoding/fetch/canvas memory is additional.
+- A slow local disk, network or browser can cause buffering. In that case playback waits for both frames instead of dropping them; 24 FPS is a target, not a guaranteed measured rate.
+- Refresh after generating additional frames. This uses the existing C++ REST endpoints; no MP4, FFmpeg, or AI inference is involved.

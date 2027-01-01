@@ -7,9 +7,9 @@ export class ApiError extends Error
     }
 }
 
-async function request(path, method = 'GET', body)
+async function request(path, method = 'GET', body, signal)
 {
-    const options = { method, cache: 'no-store' }
+    const options = { method, cache: 'no-store', signal }
 
     if (method === 'POST')
     {
@@ -54,8 +54,8 @@ export const api = {
     submit: (body) => request('/jobs', 'POST', body),
     cancel: (id) => request('/jobs/' + id + '/cancel', 'POST', {}),
     scenes: (project) => request('/scenes/' + name(project)),
-    frames: (kind, project, offset = 0, limit = 12) =>
-        request('/frames/' + kind + '/' + name(project) + '?offset=' + offset + '&limit=' + limit),
+    frames: (kind, project, offset = 0, limit = 12, signal) =>
+        request('/frames/' + kind + '/' + name(project) + '?offset=' + offset + '&limit=' + limit, 'GET', undefined, signal),
     frame: (kind, project, filename) =>
         '/api/frame/' + kind + '/' + name(project) + '/' + name(filename),
 }

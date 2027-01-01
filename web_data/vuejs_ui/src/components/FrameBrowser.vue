@@ -1,10 +1,13 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
 import { api } from '../api.js'
+import FrameSequencePlayer from './FrameSequencePlayer.vue'
 
 const props = defineProps({ workspace: Object })
 const emit = defineEmits(['refresh'])
 
+const mode = ref('browse')
+const player = ref(null)
 const inputProject = ref('')
 const outputProject = ref('')
 const kind = ref('input')
@@ -137,6 +140,13 @@ const cartoon = computed(() => selected.value && outputProject.value
 async function jumpToScene(scene)
 {
     if (!inputProject.value) return
+
+    if (mode.value === 'playback')
+    {
+        player.value?.seekScene(scene.start_frame, scene.end_frame)
+        return
+    }
+
     kind.value = 'input'
     // The source switch resets the page; set the target after that watcher.
     await nextTick()
@@ -175,6 +185,18 @@ function reload()
                 </label>
             </div>
 
+            <div class="frame-mode">
+                <div class="segmented" role="group" aria-label="Frame explorer mode">
+                    <button :class="{ selected: mode === 'browse' }" :aria-pressed="mode === 'browse'" @click="mode = 'browse'">Browse frames</button>
+                    <button :class="{ selected: mode === 'playback' }" :aria-pressed="mode === 'playback'" @click="mode = 'playback'">Playback</button>
+                </div>
+            </div>
+
+            <FrameSequencePlayer v-if="mode === 'playback'" ref="player"
+                :input-project="inputProject" :output-project="outputProject"
+                :initial-frame="selected" :revision="refresh" />
+
+            <template v-else>
             <div class="comparison-title"><span>Frame comparison</span><code>{{ selected || '—' }}</code></div>
             <div class="comparison">
                 <figure>
@@ -217,6 +239,7 @@ function reload()
                 <span class="small muted">Page {{ page + 1 }} / {{ pages }}</span>
                 <button class="secondary small-button" :disabled="page >= pages - 1 || loading" @click="page++">Next →</button>
             </div>
+            </template>
         </section>
 
         <section class="panel scenes-panel">
