@@ -4,6 +4,7 @@ import StagePanel from './components/StagePanel.vue'
 import JobMonitor from './components/JobMonitor.vue'
 import FrameBrowser from './components/FrameBrowser.vue'
 import ConsistencyPanel from './components/ConsistencyPanel.vue'
+import CorrectionPanel from './components/CorrectionPanel.vue'
 import { api } from './api.js'
 import { activeState } from './workflow.js'
 
@@ -11,6 +12,7 @@ const view = ref('pipeline')
 const viewInfo = {
     pipeline: { breadcrumb: 'Pipeline', title: 'Video to animation', description: 'Manage video processing and image generation.' },
     frames: { breadcrumb: 'Frames', title: 'Frame explorer', description: 'Inspect original and generated frames, scene by scene.' },
+    correction: { breadcrumb: 'Correction', title: 'Frame correction', description: 'Repair review frames and compare playback.' },
     consistency: { breadcrumb: 'Consistency', title: 'Temporal consistency', description: 'Inspect motion, quality issues and drift between animated frames.' },
 }
 const health = ref(null)
@@ -198,6 +200,7 @@ onUnmounted(() =>
                 <button :class="{ current: view === 'pipeline' }" @click="view = 'pipeline'"><span class="nav-icon" aria-hidden="true">▤</span> Pipeline</button>
                 <button :class="{ current: view === 'frames' }" @click="view = 'frames'"><span class="nav-icon" aria-hidden="true">▧</span> Frame explorer</button>
                 <button :class="{ current: view === 'consistency' }" @click="view = 'consistency'"><span class="nav-icon" aria-hidden="true">↝</span> Consistency</button>
+                <button :class="{ current: view === 'correction' }" @click="view = 'correction'"><span class="nav-icon">✦</span> Frame correction</button>
             </nav>
             <div class="sidebar-bottom">
                 <span class="small muted">Workspace</span>
@@ -238,6 +241,7 @@ onUnmounted(() =>
                 </div>
 
                 <FrameBrowser v-if="view === 'frames'" :workspace="workspace" @refresh="refreshWorkspace" />
+                <CorrectionPanel v-if="view === 'correction'" :workspace="workspace" :connected="connected" :jobs="jobs" :submitting="submitting" @submit="submit" />
                 <ConsistencyPanel v-if="view === 'consistency'" :workspace="workspace" :connected="connected"
                     :submitting="submitting" :cancelling="cancelling" :jobs="jobs" :detail="detail"
                     @submit="submit" @select="selectJob" @cancel="cancel" />

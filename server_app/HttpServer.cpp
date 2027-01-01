@@ -169,6 +169,9 @@ JobRequest parse_job(const std::string& text)
     job.analysis_edge = static_cast<int>(read_number(body, "analysis_edge", 640, 1280));
     job.min_score = body.value("min_score", 80.0);
     job.save_diagnostics = body.value("save_diagnostics", true);
+    job.selected_frame = body.value("selected_frame", std::string("all"));
+    job.flux_fallback = body.value("flux_fallback", false);
+    job.min_gain = body.value("min_gain", 0.5);
 
     return job;
 }
@@ -503,6 +506,16 @@ int HttpServer::run(int port, const fs::path& executable,
 
             res.set_header("Cache-Control", "no-store");
             res.set_content(read_file(path, 32 * 1024 * 1024), "image/png");
+        });
+
+    server.Get(R"(/api/correction/([A-Za-z0-9_.-]+))",
+        [&](const httplib::Request& req, httplib::Response& res)
+        {
+            const auto dir=pipeline.workspace_path("output_image",req.matches[1].str());
+            const auto path=dir/"correction_report.json";
+            if(!fs::is_regular_file(path) || fs::is_symlink(fs::symlink_status(path)))
+            { send_error(res,404,"No correction report"); return; }
+            send_json(res,Json::parse(read_file(path,16*1024*1024)));
         });
 
     server.Get(R"(/api/consistency/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+))",

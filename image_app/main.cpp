@@ -4,6 +4,7 @@
 #include "BatchImageGenerator.hpp"
 #include "HttpServer.hpp"
 #include "TemporalConsistencyEngine.hpp"
+#include "FrameCorrectionEngine.hpp"
 
 #include <charconv>
 #include <cstddef>
@@ -137,6 +138,14 @@ int main(int argc, char** argv) try
 
         return TemporalConsistencyEngine::run(argv[2], argv[3], max_pairs,
             static_cast<int>(analysis_edge), min_score, diagnostics == "1");
+    }
+
+    if (argc >= 2 && std::string(argv[1]) == "correct")
+    {
+        if (argc < 5 || argc > 9) throw std::invalid_argument("Usage: correct SOURCE ORIGINAL CORRECTED [FRAME|all] [FLUX_0_OR_1] [EDGE] [MIN_GAIN]");
+        return FrameCorrectionEngine::run(argv[2],argv[3],argv[4],
+            argc>5?argv[5]:"all",argc>6?std::string(argv[6])=="1":false,
+            argc>7?std::stoi(argv[7]):640,argc>8?std::stod(argv[8]):0.5);
     }
 
     if (argc < 3 || argc > 6)

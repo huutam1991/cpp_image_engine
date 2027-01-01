@@ -262,6 +262,18 @@ std::vector<std::string> PipelineManager::make_command(const JobRequest& r) cons
             std::to_string(r.max_pairs), std::to_string(r.analysis_edge),
             std::to_string(r.min_score), r.save_diagnostics ? "1" : "0"});
     }
+    else if (r.stage == "correct")
+    {
+        const auto source=workspace_path("input_image",r.project);
+        const auto original=workspace_path("output_image",r.output);
+        const auto corrected=workspace_path("output_image",r.output+"_corrected");
+        if (r.output.ends_with("_corrected") || !fs::is_directory(source) || !fs::is_directory(original) ||
+            r.analysis_edge<160 || r.analysis_edge>1280 || !std::isfinite(r.min_gain) || r.min_gain<0 || r.min_gain>100 ||
+            (r.selected_frame!="all" && !std::regex_match(r.selected_frame,std::regex(R"(frame_[0-9]{8}\.png)"))))
+            throw std::invalid_argument("Invalid correction request");
+        args.insert(args.end(),{"correct",source.string(),original.string(),corrected.string(),r.selected_frame,
+            r.flux_fallback?"1":"0",std::to_string(r.analysis_edge),std::to_string(r.min_gain)});
+    }
     else
     {
         throw std::invalid_argument("Unknown stage. Use download, extract, scene, batch or consistency.");
@@ -415,10 +427,12 @@ void PipelineManager::append_log(const std::shared_ptr<Job>& job, const std::str
         }
     }
 
+    static const std::regex correction_progress(R"(Corrected ([0-9]+)/([0-9]+) frames)");
     static const std::regex consistency_progress(R"(Analyzed ([0-9]+)/([0-9]+) pairs)");
     const auto* pattern = info.stage == "scene" ? &scene_progress :
                           info.stage == "batch" ? &batch_progress :
-                          info.stage == "consistency" ? &consistency_progress : nullptr;
+                          info.stage == "consistency" ? &consistency_progress :
+                          info.stage == "correct" ? &correction_progress : nullptr;
 
     if (pattern)
     {

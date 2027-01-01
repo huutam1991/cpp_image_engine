@@ -28,6 +28,9 @@ struct JobRequest
     int analysis_edge = 640;
     double min_score = 80.0;
     bool save_diagnostics = true;
+    std::string selected_frame = "all";
+    bool flux_fallback = false;
+    double min_gain = 0.5;
 };
 
 struct JobSnapshot
