@@ -31,6 +31,8 @@ struct JobRequest
     std::string selected_frame = "all";
     bool flux_fallback = false;
     double min_gain = 0.5;
+    int smoothing_radius = 3;
+    double stabilization_strength = 0.85;
 };
 
 struct JobSnapshot

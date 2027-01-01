@@ -172,6 +172,8 @@ JobRequest parse_job(const std::string& text)
     job.selected_frame = body.value("selected_frame", std::string("all"));
     job.flux_fallback = body.value("flux_fallback", false);
     job.min_gain = body.value("min_gain", 0.5);
+    job.smoothing_radius = body.value("smoothing_radius", 3);
+    job.stabilization_strength = body.value("stabilization_strength", 0.85);
 
     return job;
 }
@@ -507,6 +509,15 @@ int HttpServer::run(int port, const fs::path& executable,
             res.set_header("Cache-Control", "no-store");
             res.set_content(read_file(path, 32 * 1024 * 1024), "image/png");
         });
+
+    server.Get(R"(/api/stabilization/([A-Za-z0-9_.-]+))",
+        [&](const httplib::Request& req, httplib::Response& res)
+    {
+        const auto dir=pipeline.workspace_path("output_image",req.matches[1].str());
+        const auto path=dir/"stabilization_report.json";
+        if(!fs::is_regular_file(path)){send_error(res,404,"No stabilization report");return;}
+        send_json(res,Json::parse(read_file(path,8*1024*1024)));
+    });
 
     server.Get(R"(/api/correction/([A-Za-z0-9_.-]+))",
         [&](const httplib::Request& req, httplib::Response& res)

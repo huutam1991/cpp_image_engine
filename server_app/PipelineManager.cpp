@@ -262,6 +262,17 @@ std::vector<std::string> PipelineManager::make_command(const JobRequest& r) cons
             std::to_string(r.max_pairs), std::to_string(r.analysis_edge),
             std::to_string(r.min_score), r.save_diagnostics ? "1" : "0"});
     }
+    else if (r.stage == "stabilize")
+    {
+        const auto original=workspace_path("output_image",r.output);
+        const auto stabilized=workspace_path("output_image",r.output+"_stabilized");
+        if(r.output.ends_with("_stabilized") || !fs::is_directory(original) ||
+           r.analysis_edge<160 || r.analysis_edge>1280 || r.smoothing_radius<1 || r.smoothing_radius>30 ||
+           !std::isfinite(r.stabilization_strength) || r.stabilization_strength<0 || r.stabilization_strength>1)
+            throw std::invalid_argument("Invalid stabilization request");
+        args.insert(args.end(),{"stabilize",original.string(),stabilized.string(),
+            std::to_string(r.analysis_edge),std::to_string(r.smoothing_radius),std::to_string(r.stabilization_strength)});
+    }
     else if (r.stage == "correct")
     {
         const auto source=workspace_path("input_image",r.project);
@@ -427,12 +438,14 @@ void PipelineManager::append_log(const std::shared_ptr<Job>& job, const std::str
         }
     }
 
+    static const std::regex stabilization_progress(R"(Stabilized ([0-9]+)/([0-9]+) frames)");
     static const std::regex correction_progress(R"(Corrected ([0-9]+)/([0-9]+) frames)");
     static const std::regex consistency_progress(R"(Analyzed ([0-9]+)/([0-9]+) pairs)");
     const auto* pattern = info.stage == "scene" ? &scene_progress :
                           info.stage == "batch" ? &batch_progress :
                           info.stage == "consistency" ? &consistency_progress :
-                          info.stage == "correct" ? &correction_progress : nullptr;
+                          info.stage == "correct" ? &correction_progress :
+                          info.stage == "stabilize" ? &stabilization_progress : nullptr;
 
     if (pattern)
     {

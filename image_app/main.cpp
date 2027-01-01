@@ -5,6 +5,7 @@
 #include "HttpServer.hpp"
 #include "TemporalConsistencyEngine.hpp"
 #include "FrameCorrectionEngine.hpp"
+#include "MotionStabilizationEngine.hpp"
 
 #include <charconv>
 #include <cstddef>
@@ -138,6 +139,12 @@ int main(int argc, char** argv) try
 
         return TemporalConsistencyEngine::run(argv[2], argv[3], max_pairs,
             static_cast<int>(analysis_edge), min_score, diagnostics == "1");
+    }
+
+    if (argc >= 2 && std::string(argv[1]) == "stabilize")
+    {
+        if (argc < 4 || argc > 7) throw std::invalid_argument("Usage: stabilize INPUT OUTPUT [EDGE] [RADIUS] [STRENGTH]");
+        return MotionStabilizationEngine::run(argv[2],argv[3],argc>4?std::stoi(argv[4]):640,argc>5?std::stoi(argv[5]):3,argc>6?std::stod(argv[6]):0.85);
     }
 
     if (argc >= 2 && std::string(argv[1]) == "correct")
