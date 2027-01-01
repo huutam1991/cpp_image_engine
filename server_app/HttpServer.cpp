@@ -1,6 +1,7 @@
 #include "HttpServer.hpp"
 #include "PipelineManager.hpp"
 #include "SceneDetector.hpp"
+#include "TemporalConsistencyEngine.hpp"
 
 #include <httplib.h>
 #include <nlohmann/json.hpp>
@@ -18,6 +19,7 @@
 #include <string_view>
 #include <thread>
 #include <vector>
+#include <utility>
 
 namespace fs = std::filesystem;
 using Json = nlohmann::json;
@@ -162,6 +164,11 @@ JobRequest parse_job(const std::string& text)
     job.threshold = body.value("threshold", 0.20);
     job.max_frames = static_cast<std::size_t>(read_number(body, "max_frames", 24, 1000000));
     job.long_edge = static_cast<int>(read_number(body, "long_edge", 1024, 2048));
+
+    job.max_pairs = static_cast<std::size_t>(read_number(body, "max_pairs", 24, 50000));
+    job.analysis_edge = static_cast<int>(read_number(body, "analysis_edge", 640, 1280));
+    job.min_score = body.value("min_score", 80.0);
+    job.save_diagnostics = body.value("save_diagnostics", true);
 
     return job;
 }
@@ -491,6 +498,73 @@ int HttpServer::run(int port, const fs::path& executable,
             if (!fs::is_regular_file(path) || fs::is_symlink(fs::symlink_status(path)))
             {
                 send_error(res, 404, "Frame not found.");
+                return;
+            }
+
+            res.set_header("Cache-Control", "no-store");
+            res.set_content(read_file(path, 32 * 1024 * 1024), "image/png");
+        });
+
+    server.Get(R"(/api/consistency/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+))",
+        [&](const httplib::Request& req, httplib::Response& res)
+        {
+            const auto input = pipeline.workspace_path("input_image", req.matches[1].str());
+            const auto output = pipeline.workspace_path("output_image", req.matches[2].str());
+            const auto dir = TemporalConsistencyEngine::report_directory(input, output);
+            const auto path = dir / "report.json";
+
+            if (!fs::is_regular_file(path) || fs::is_symlink(fs::symlink_status(path)))
+            {
+                send_error(res, 404, "No consistency report yet. Run analysis first.");
+                return;
+            }
+
+            const auto offset = req.has_param("offset") ? parse_number(req.get_param_value("offset")) : 0;
+            const auto limit = req.has_param("limit") ? parse_number(req.get_param_value("limit")) : 50;
+            const auto filter = req.has_param("filter") ? req.get_param_value("filter") : "all";
+
+            if (limit == 0 || limit > 200 ||
+                (filter != "all" && filter != "pass" && filter != "review" && filter != "uncertain"))
+            {
+                throw std::invalid_argument("Invalid report page or filter.");
+            }
+
+            auto report = Json::parse(read_file(path, 64 * 1024 * 1024));
+            Json page = Json::array();
+            std::uint64_t count = 0;
+
+            for (const auto& row : report.at("rows"))
+            {
+                if (filter != "all" && row.at("status") != filter)
+                {
+                    continue;
+                }
+
+                if (count >= offset && page.size() < limit)
+                {
+                    page.push_back(row);
+                }
+
+                ++count;
+            }
+
+            report["filtered_total"] = count;
+            report["rows"] = std::move(page);
+            send_json(res, report);
+        });
+
+    server.Get(R"(/api/consistency/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/preview/([0-9]+-[0-9]+)/(frame_[0-9]{8}\.png))",
+        [&](const httplib::Request& req, httplib::Response& res)
+        {
+            const auto input = pipeline.workspace_path("input_image", req.matches[1].str());
+            const auto output = pipeline.workspace_path("output_image", req.matches[2].str());
+            const auto run = TemporalConsistencyEngine::report_directory(input, output) / req.matches[3].str();
+            const auto path = run / req.matches[4].str();
+
+            if (fs::is_symlink(fs::symlink_status(run)) || !fs::is_regular_file(path) ||
+                fs::is_symlink(fs::symlink_status(path)))
+            {
+                send_error(res, 404, "Diagnostic not found.");
                 return;
             }
 

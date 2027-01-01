@@ -24,6 +24,10 @@ struct JobRequest
     double threshold = 0.20;
     std::size_t max_frames = 24;
     int long_edge = 1024;
+    std::size_t max_pairs = 24;
+    int analysis_edge = 640;
+    double min_score = 80.0;
+    bool save_diagnostics = true;
 };
 
 struct JobSnapshot

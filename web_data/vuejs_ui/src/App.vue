@@ -3,10 +3,16 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import StagePanel from './components/StagePanel.vue'
 import JobMonitor from './components/JobMonitor.vue'
 import FrameBrowser from './components/FrameBrowser.vue'
+import ConsistencyPanel from './components/ConsistencyPanel.vue'
 import { api } from './api.js'
 import { activeState } from './workflow.js'
 
 const view = ref('pipeline')
+const viewInfo = {
+    pipeline: { breadcrumb: 'Pipeline', title: 'Video to animation', description: 'Manage video processing and image generation.' },
+    frames: { breadcrumb: 'Frames', title: 'Frame explorer', description: 'Inspect original and generated frames, scene by scene.' },
+    consistency: { breadcrumb: 'Consistency', title: 'Temporal consistency', description: 'Inspect motion, quality issues and drift between animated frames.' },
+}
 const health = ref(null)
 const connected = ref(false)
 const checked = ref(false)
@@ -191,6 +197,7 @@ onUnmounted(() =>
             <nav aria-label="Dashboard">
                 <button :class="{ current: view === 'pipeline' }" @click="view = 'pipeline'"><span class="nav-icon" aria-hidden="true">▤</span> Pipeline</button>
                 <button :class="{ current: view === 'frames' }" @click="view = 'frames'"><span class="nav-icon" aria-hidden="true">▧</span> Frame explorer</button>
+                <button :class="{ current: view === 'consistency' }" @click="view = 'consistency'"><span class="nav-icon" aria-hidden="true">↝</span> Consistency</button>
             </nav>
             <div class="sidebar-bottom">
                 <span class="small muted">Workspace</span>
@@ -201,15 +208,15 @@ onUnmounted(() =>
 
         <main class="main-content">
             <header class="topbar">
-                <div class="breadcrumb">Workspace <span>/</span> {{ view === 'pipeline' ? 'Pipeline' : 'Frames' }}</div>
+                <div class="breadcrumb">Workspace <span>/</span> {{ viewInfo[view].breadcrumb }}</div>
                 <button class="secondary small-button" @click="refresh">Refresh workspace</button>
             </header>
 
             <div class="content">
                 <div class="page-heading">
                     <div>
-                        <h1>{{ view === 'pipeline' ? 'Video to animation' : 'Frame explorer' }}</h1>
-                        <p>{{ view === 'pipeline' ? 'Manage video processing and image generation.' : 'Inspect original and generated frames, scene by scene.' }}</p>
+                        <h1>{{ viewInfo[view].title }}</h1>
+                        <p>{{ viewInfo[view].description }}</p>
                     </div>
                     <span class="connection" :class="{ disconnected: !connected }"><span class="dot" :class="{ online: connected }"></span>{{ connected ? 'Connected' : checked ? 'Disconnected' : 'Connecting…' }}</span>
                 </div>
@@ -231,6 +238,9 @@ onUnmounted(() =>
                 </div>
 
                 <FrameBrowser v-if="view === 'frames'" :workspace="workspace" @refresh="refreshWorkspace" />
+                <ConsistencyPanel v-if="view === 'consistency'" :workspace="workspace" :connected="connected"
+                    :submitting="submitting" :cancelling="cancelling" :jobs="jobs" :detail="detail"
+                    @submit="submit" @select="selectJob" @cancel="cancel" />
             </div>
         </main>
     </div>

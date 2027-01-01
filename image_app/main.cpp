@@ -3,6 +3,7 @@
 #include "SceneDetector.hpp"
 #include "BatchImageGenerator.hpp"
 #include "HttpServer.hpp"
+#include "TemporalConsistencyEngine.hpp"
 
 #include <charconv>
 #include <cstddef>
@@ -113,6 +114,29 @@ int main(int argc, char** argv) try
 
         return BatchImageGenerator::generate_batch(argv[2], argv[3],
                                                    max_frames, long_edge, prompt);
+    }
+
+    if (argc >= 2 && std::string(argv[1]) == "consistency")
+    {
+        if (argc < 4 || argc > 8)
+        {
+            std::cerr << "Usage: " << argv[0]
+                      << " consistency INPUT_DIR OUTPUT_DIR [MAX_PAIRS] [ANALYSIS_EDGE] [MIN_SCORE] [DIAGNOSTICS_0_OR_1]\n";
+            return 1;
+        }
+
+        const auto max_pairs = argc > 4 ? parse_count(argv[4]) : 24;
+        const auto analysis_edge = argc > 5 ? parse_count(argv[5]) : 640;
+        const double min_score = argc > 6 ? std::stod(argv[6]) : 80.0;
+        const std::string diagnostics = argc > 7 ? argv[7] : "1";
+
+        if (analysis_edge > 1280 || (diagnostics != "0" && diagnostics != "1"))
+        {
+            throw std::invalid_argument("Invalid analysis edge or diagnostics flag.");
+        }
+
+        return TemporalConsistencyEngine::run(argv[2], argv[3], max_pairs,
+            static_cast<int>(analysis_edge), min_score, diagnostics == "1");
     }
 
     if (argc < 3 || argc > 6)

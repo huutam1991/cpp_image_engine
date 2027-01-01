@@ -242,9 +242,29 @@ std::vector<std::string> PipelineManager::make_command(const JobRequest& r) cons
             args.push_back(r.prompt);
         }
     }
+    else if (r.stage == "consistency")
+    {
+        if (r.max_pairs > 50000 || r.analysis_edge < 160 || r.analysis_edge > 1280 ||
+            !std::isfinite(r.min_score) || r.min_score < 0.0 || r.min_score > 100.0)
+        {
+            throw std::invalid_argument("Invalid consistency analysis settings.");
+        }
+
+        const auto input = workspace_path("input_image", r.project);
+        const auto output = workspace_path("output_image", r.output);
+
+        if (!fs::is_directory(input) || !fs::is_directory(output))
+        {
+            throw std::invalid_argument("Source and generated projects must exist.");
+        }
+
+        args.insert(args.end(), {"consistency", input.string(), output.string(),
+            std::to_string(r.max_pairs), std::to_string(r.analysis_edge),
+            std::to_string(r.min_score), r.save_diagnostics ? "1" : "0"});
+    }
     else
     {
-        throw std::invalid_argument("Unknown stage. Use download, extract, scene or batch.");
+        throw std::invalid_argument("Unknown stage. Use download, extract, scene, batch or consistency.");
     }
 
     return args;
@@ -395,8 +415,10 @@ void PipelineManager::append_log(const std::shared_ptr<Job>& job, const std::str
         }
     }
 
+    static const std::regex consistency_progress(R"(Analyzed ([0-9]+)/([0-9]+) pairs)");
     const auto* pattern = info.stage == "scene" ? &scene_progress :
-                          info.stage == "batch" ? &batch_progress : nullptr;
+                          info.stage == "batch" ? &batch_progress :
+                          info.stage == "consistency" ? &consistency_progress : nullptr;
 
     if (pattern)
     {
