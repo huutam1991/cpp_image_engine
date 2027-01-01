@@ -17,7 +17,24 @@
 namespace fs=std::filesystem;
 using Json=nlohmann::json;
 namespace {
-cv::Mat load(const fs::path& p) { auto m=cv::imread(p.string()); if(m.empty()) throw std::runtime_error("Cannot read "+p.string()); return m; }
+cv::Mat load(fs::path p)
+{
+    if (!fs::exists(p) && p.extension().empty())
+    {
+        p += ".png";
+    }
+
+    cv::Mat image = cv::imread(p.string(), cv::IMREAD_COLOR);
+
+    if (image.empty())
+    {
+        throw std::runtime_error(
+            "Cannot read image: " + p.string()
+        );
+    }
+
+    return image;
+}
 cv::Mat scaled(const cv::Mat& m,int edge) { if(std::max(m.cols,m.rows)<=edge) return m; cv::Mat out; double s=double(edge)/std::max(m.cols,m.rows); cv::resize(m,out,{},s,s,cv::INTER_AREA); return out; }
 struct PairScore {double value=-1; bool valid=false;};
 PairScore score(const fs::path& src,const fs::path& gen,const std::string& a,const std::string& b,int edge,double threshold) {
