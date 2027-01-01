@@ -2,9 +2,11 @@
 #include "VideoFrameExtractor.hpp"
 #include "SceneDetector.hpp"
 #include "BatchImageGenerator.hpp"
+#include "HttpServer.hpp"
 
 #include <charconv>
 #include <cstddef>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
@@ -28,6 +30,26 @@ static std::size_t parse_count(std::string_view value)
 
 int main(int argc, char** argv) try
 {
+    // Flush progress messages promptly when a worker is controlled by the web server.
+    std::cout << std::unitbuf;
+
+    if (argc >= 2 && std::string(argv[1]) == "serve")
+    {
+        if (argc > 5)
+        {
+            std::cerr << "Usage: " << argv[0]
+                      << " serve [PORT] [DATA_ROOT] [CLIENT_DIR]\n";
+            return 1;
+        }
+
+        const int port = argc > 2 ? std::stoi(argv[2]) : 8080;
+        const fs::path data_root = argc > 3 ? argv[3] : "/mnt/d/image_gen";
+        const fs::path client_dir = argc > 4 ? argv[4] : "web_data/vuejs_ui/dist";
+
+        return HttpServer::run(port, fs::canonical("/proc/self/exe"),
+                               data_root, client_dir);
+    }
+
     if (argc >= 2 && std::string(argv[1]) == "download")
     {
         if (argc < 3 || argc > 4)
