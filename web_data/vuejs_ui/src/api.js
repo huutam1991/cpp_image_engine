@@ -1,0 +1,61 @@
+export class ApiError extends Error
+{
+    constructor(message, status)
+    {
+        super(message)
+        this.status = status
+    }
+}
+
+async function request(path, method = 'GET', body)
+{
+    const options = { method, cache: 'no-store' }
+
+    if (method === 'POST')
+    {
+        options.headers = {
+            'Content-Type': 'application/json',
+            'X-Image-Engine': '1',
+        }
+        options.body = JSON.stringify(body ?? {})
+    }
+
+    const response = await fetch('/api' + path, options)
+    const text = await response.text()
+    let data
+
+    try
+    {
+        data = JSON.parse(text)
+    }
+    catch
+    {
+        throw new ApiError(
+            'Expected JSON from the C++ server. Check the server URL and port.',
+            response.status,
+        )
+    }
+
+    if (!response.ok)
+    {
+        throw new ApiError(data.error || 'HTTP ' + response.status, response.status)
+    }
+
+    return data
+}
+
+const name = encodeURIComponent
+
+export const api = {
+    health: () => request('/health'),
+    workspace: () => request('/workspace'),
+    jobs: () => request('/jobs'),
+    job: (id) => request('/jobs/' + id),
+    submit: (body) => request('/jobs', 'POST', body),
+    cancel: (id) => request('/jobs/' + id + '/cancel', 'POST', {}),
+    scenes: (project) => request('/scenes/' + name(project)),
+    frames: (kind, project, offset = 0, limit = 12) =>
+        request('/frames/' + kind + '/' + name(project) + '?offset=' + offset + '&limit=' + limit),
+    frame: (kind, project, filename) =>
+        '/api/frame/' + kind + '/' + name(project) + '/' + name(filename),
+}
