@@ -3,6 +3,7 @@
 #include "SceneDetector.hpp"
 #include "TemporalConsistencyEngine.hpp"
 #include "FrameCorrectionEngine.hpp"
+#include "AdaptiveImageGenerator.hpp"
 
 #include <httplib.h>
 #include <nlohmann/json.hpp>
@@ -170,6 +171,7 @@ JobRequest parse_job(const std::string& text)
     job.max_pairs = static_cast<std::size_t>(read_number(body, "max_pairs", 24, 50000));
     job.analysis_edge = static_cast<int>(read_number(body, "analysis_edge", 640, 1280));
     job.min_score = body.value("min_score", 80.0);
+    job.propagation_coverage = body.value("propagation_coverage", 0.93);
     job.save_diagnostics = body.value("save_diagnostics", true);
     job.baseline = body.value("baseline", std::string{});
     job.selected_frame = body.value("selected_frame", std::string{"all"});
@@ -576,6 +578,42 @@ int HttpServer::run(int port, const fs::path& executable,
 
             res.set_header("Cache-Control", "no-store");
             res.set_content(read_file(path, 32 * 1024 * 1024), "image/png");
+        });
+
+    server.Get(R"(/api/propagation/([A-Za-z0-9_.-]+))",
+        [&](const httplib::Request& req, httplib::Response& res)
+        {
+            const auto output = pipeline.workspace_path("output_image", req.matches[1].str());
+            const auto path = AdaptiveImageGenerator::report_path(output);
+
+            if (!fs::is_regular_file(path) || fs::is_symlink(fs::symlink_status(path)))
+            {
+                send_error(res, 404, "Propagation report not found.");
+                return;
+            }
+
+            const auto offset = req.has_param("offset") ? parse_number(req.get_param_value("offset")) : 0;
+            const auto limit = req.has_param("limit") ? parse_number(req.get_param_value("limit")) : 50;
+
+            if (limit == 0 || limit > 200)
+            {
+                throw std::invalid_argument("Invalid report page.");
+            }
+
+            auto report = Json::parse(read_file(path, 64 * 1024 * 1024));
+            const auto& rows = report.at("rows");
+            const auto first = std::min<std::uint64_t>(offset, rows.size());
+            const auto end = std::min<std::uint64_t>(rows.size(), first + limit);
+            Json items = Json::array();
+
+            for (auto i = first; i < end; ++i)
+            {
+                items.push_back(rows[i]);
+            }
+
+            report["row_total"] = rows.size();
+            report["rows"] = std::move(items);
+            send_json(res, report);
         });
 
     server.Get(R"(/api/corrections/([A-Za-z0-9_.-]+))",

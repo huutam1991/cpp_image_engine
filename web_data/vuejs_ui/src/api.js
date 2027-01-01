@@ -55,6 +55,8 @@ export const api = {
     cancel: (id) => request('/jobs/' + id + '/cancel', 'POST', {}),
     consistency: (input, output, offset, limit, filter, signal) =>
         request('/consistency/' + name(input) + '/' + name(output) + '?offset=' + offset + '&limit=' + limit + '&filter=' + name(filter), 'GET', undefined, signal),
+    propagation: (output, offset = 0, limit = 25, signal) =>
+        request('/propagation/' + name(output) + '?offset=' + offset + '&limit=' + limit, 'GET', undefined, signal),
     correction: (output, offset = 0, limit = 25, signal) =>
         request('/corrections/' + name(output) + '?offset=' + offset + '&limit=' + limit, 'GET', undefined, signal),
     consistencyPreview: (input, output, run, filename) =>

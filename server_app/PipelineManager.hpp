@@ -31,6 +31,7 @@ struct JobRequest
     std::size_t max_pairs = 24;
     int analysis_edge = 640;
     double min_score = 80.0;
+    double propagation_coverage = 0.93;
     bool save_diagnostics = true;
 };
 

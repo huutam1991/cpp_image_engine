@@ -5,11 +5,13 @@ import JobMonitor from './components/JobMonitor.vue'
 import FrameBrowser from './components/FrameBrowser.vue'
 import ConsistencyPanel from './components/ConsistencyPanel.vue'
 import CorrectionPanel from './components/CorrectionPanel.vue'
+import PropagationPanel from './components/PropagationPanel.vue'
 import { api } from './api.js'
 import { activeState } from './workflow.js'
 
 const view = ref('pipeline')
 const viewInfo = {
+    propagation: { breadcrumb: 'Propagation', title: 'Keyframe propagation', description: 'Keep one illustrated scene anchor and transfer motion from the original video.' },
     pipeline: { breadcrumb: 'Pipeline', title: 'Video to animation', description: 'Manage video processing and image generation.' },
     frames: { breadcrumb: 'Frames', title: 'Frame explorer', description: 'Inspect original and generated frames, scene by scene.' },
     consistency: { breadcrumb: 'Consistency', title: 'Temporal consistency', description: 'Inspect motion, quality issues and drift between animated frames.' },
@@ -213,6 +215,7 @@ onUnmounted(() =>
                 <button :class="{ current: view === 'frames' }" @click="view = 'frames'"><span class="nav-icon" aria-hidden="true">▧</span> Frame explorer</button>
                 <button :class="{ current: view === 'consistency' }" @click="view = 'consistency'"><span class="nav-icon" aria-hidden="true">↝</span> Consistency</button>
                 <button :class="{ current: view === 'correction' }" @click="view = 'correction'"><span class="nav-icon" aria-hidden="true">✦</span> Frame correction</button>
+                <button :class="{ current: view === 'propagation' }" @click="view = 'propagation'"><span class="nav-icon" aria-hidden="true">⇢</span> Keyframe propagation</button>
             </nav>
             <div class="sidebar-bottom">
                 <span class="small muted">Workspace</span>
@@ -256,6 +259,9 @@ onUnmounted(() =>
                 <ConsistencyPanel v-if="view === 'consistency'" :workspace="workspace" :connected="connected"
                     :submitting="submitting" :cancelling="cancelling" :jobs="jobs" :detail="detail"
                     :preset="consistencyPreset" @submit="submit" @select="selectJob" @cancel="cancel" @correct="openCorrection" />
+                <PropagationPanel v-if="view === 'propagation'" :workspace="workspace" :connected="connected"
+                    :submitting="submitting" :cancelling="cancelling" :jobs="jobs" :detail="detail"
+                    @submit="submit" @select="selectJob" @cancel="cancel" @inspect="openConsistency" />
                 <CorrectionPanel v-if="view === 'correction'" :workspace="workspace" :connected="connected"
                     :submitting="submitting" :cancelling="cancelling" :jobs="jobs" :detail="detail" :preset="correctionPreset"
                     @submit="submit" @select="selectJob" @cancel="cancel" @inspect="openConsistency" />

@@ -2,6 +2,7 @@
 #include "VideoFrameExtractor.hpp"
 #include "SceneDetector.hpp"
 #include "BatchImageGenerator.hpp"
+#include "AdaptiveImageGenerator.hpp"
 #include "HttpServer.hpp"
 #include "TemporalConsistencyEngine.hpp"
 #include "FrameCorrectionEngine.hpp"
@@ -138,6 +139,24 @@ int main(int argc, char** argv) try
 
         return TemporalConsistencyEngine::run(argv[2], argv[3], max_pairs,
             static_cast<int>(analysis_edge), min_score, diagnostics == "1");
+    }
+
+    if (argc >= 2 && std::string(argv[1]) == "propagate")
+    {
+        if (argc < 5 || argc > 11)
+        {
+            std::cerr << "Usage: " << argv[0]
+                      << " propagate INPUT KEYFRAME_DIR_OR_DASH OUTPUT [MAX_FRAMES] [LONG_EDGE] [ANALYSIS_EDGE] [MIN_COVERAGE] [MAX_FLUX_CALLS] [PROMPT]\n";
+            return 1;
+        }
+
+        return AdaptiveImageGenerator::run(argv[2], argv[3], argv[4],
+            argc > 5 ? parse_count(argv[5]) : 24,
+            argc > 6 ? std::stoi(argv[6]) : 1024,
+            argc > 7 ? std::stoi(argv[7]) : 640,
+            argc > 8 ? std::stod(argv[8]) : 0.93,
+            argc > 9 ? parse_count(argv[9]) : 0,
+            argc > 10 ? argv[10] : "");
     }
 
     if (argc >= 2 && std::string(argv[1]) == "correction")

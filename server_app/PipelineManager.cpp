@@ -262,6 +262,34 @@ std::vector<std::string> PipelineManager::make_command(const JobRequest& r) cons
             std::to_string(r.max_pairs), std::to_string(r.analysis_edge),
             std::to_string(r.min_score), r.save_diagnostics ? "1" : "0"});
     }
+    else if (r.stage == "propagate")
+    {
+        if (r.max_frames > 50000 || r.long_edge < 128 || r.long_edge > 2048 ||
+            r.long_edge % 32 != 0 || r.analysis_edge < 160 || r.analysis_edge > 1280 ||
+            !std::isfinite(r.propagation_coverage) || r.propagation_coverage < 0.0 ||
+            r.propagation_coverage > 1.0 || r.max_flux_calls > 50 ||
+            r.prompt.size() > 16000 || r.prompt.find('\0') != std::string::npos)
+        {
+            throw std::invalid_argument("Invalid propagation settings.");
+        }
+        const auto input = workspace_path("input_image", r.project);
+        const auto output = workspace_path("output_image", r.output);
+        const auto baseline = r.baseline.empty() ? fs::path("-") :
+            workspace_path("output_image", r.baseline);
+        if (!fs::is_directory(input) || fs::exists(output) ||
+            (!r.baseline.empty() && !fs::is_directory(baseline)))
+        {
+            throw std::invalid_argument("Choose existing source/keyframes and a NEW output project.");
+        }
+        args.insert(args.end(), {"propagate", input.string(), baseline.string(), output.string(),
+            std::to_string(r.max_frames), std::to_string(r.long_edge),
+            std::to_string(r.analysis_edge), std::to_string(r.propagation_coverage),
+            std::to_string(r.max_flux_calls)});
+        if (!r.prompt.empty())
+        {
+            args.push_back(r.prompt);
+        }
+    }
     else if (r.stage == "correction")
     {
         static const std::regex frame_pattern(R"(frame_[0-9]{8}\.png)");
@@ -446,7 +474,9 @@ void PipelineManager::append_log(const std::shared_ptr<Job>& job, const std::str
 
     static const std::regex consistency_progress(R"(Analyzed ([0-9]+)/([0-9]+) pairs)");
     static const std::regex correction_progress(R"(Corrected ([0-9]+)/([0-9]+) targets)");
-    const auto* pattern = info.stage == "scene" ? &scene_progress :
+    static const std::regex propagation_progress(R"(Propagated ([0-9]+)/([0-9]+) frames)");
+    const auto* pattern = info.stage == "propagate" ? &propagation_progress :
+                          info.stage == "scene" ? &scene_progress :
                           info.stage == "batch" ? &batch_progress :
                           info.stage == "consistency" ? &consistency_progress :
                           info.stage == "correction" ? &correction_progress : nullptr;

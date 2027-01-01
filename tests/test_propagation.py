@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Local synthetic regression (requires compiled engine and installed FFmpeg).
+No AI inference or external files are needed."""
+import hashlib
+import json
+import struct
+import subprocess
+import sys
+import tempfile
+import zlib
+from pathlib import Path
+
+W, H = 320, 180
+binary = Path(sys.argv[1] if len(sys.argv) > 1 else "build/image_generation_cpp").resolve()
+
+def png(path, pixels):
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+    data = b"".join(b"\x00" + pixels[y * W * 3:(y + 1) * W * 3] for y in range(H))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" +
+                     chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0)) +
+                     chunk(b"IDAT", zlib.compress(data)) + chunk(b"IEND", b""))
+
+def image(scene, shift=0, styled=False):
+    out = bytearray()
+    for y in range(H):
+        for x in range(W):
+            h = ((x // 8 + y // 8) % 2) * 45
+            color = ((60+h, 85+h, 115+h) if scene == 0 else (100+h, 130+h, 65+h))
+            if 80 + shift <= x < 140 + shift and 55 <= y < 120:
+                c = ((x-shift)//5 + y//5) % 2 * 55
+                color = (200-c, 65+c, 40+c)
+            if styled:
+                color = (min(255, color[0]+22), color[1], max(0, color[2]-18))
+            out.extend(color)
+    return bytes(out)
+
+def filename(i):
+    return f"frame_{i:08d}.png"
+
+def decode(path):
+    return subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(path),
+                                     "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+
+def snapshot(*dirs):
+    return {str(p): hashlib.sha256(p.read_bytes()).hexdigest()
+            for d in dirs for p in d.glob("*.png")}
+
+with tempfile.TemporaryDirectory(prefix="propagation_test_") as directory:
+    root = Path(directory)
+    source, baseline, output = (root / name for name in ("source", "baseline", "result"))
+    source.mkdir()
+    baseline.mkdir()
+    for i in range(24):
+        scene = int(i >= 12)
+        shift = 0 if not scene else i-12
+        png(source / filename(i), image(scene, shift))
+        independent_shift = 0 if i in (0,12) else (-4 if i % 2 else 4)
+        png(baseline / filename(i), image(scene, independent_shift, True))
+    (source / "scenes.csv").write_text(
+        "scene_id,start_frame,end_frame,frame_count,cut_score\n"
+        "0,0,11,12,0.000000\n1,12,23,12,1.000000\n")
+    before = snapshot(source, baseline)
+    cmd = [str(binary), "propagate", str(source), str(baseline), str(output),
+           "24", "320", "320", "0.93", "0"]
+    subprocess.run(cmd, check=True)
+    report = json.loads((output / ".propagation/report.json").read_text())
+    assert report["complete"] and report["flux_calls"] == 0
+    assert report["reused_keyframes"] == 2 and report["propagated_frames"] == 22
+    assert report["width"] == W and report["height"] == H
+    assert len(list(output.glob("frame_*.png"))) == 24
+    assert snapshot(source, baseline) == before
+    a = decode(baseline / filename(0))
+    assert all(decode(output / filename(i)) == a for i in range(12))
+    assert decode(output / filename(12)) == decode(baseline / filename(12))
+    assert decode(output / filename(23)) != decode(output / filename(12))
+    assert all(row["anchor_frame"] == (0 if i < 12 else 12)
+               for i, row in enumerate(report["rows"]))
+    assert subprocess.run(cmd).returncode != 0, "Must reject existing output"
+    print("PASS: duplicate-frame lock, source motion, scene cuts, zero FLUX, resolution, immutable baseline")
