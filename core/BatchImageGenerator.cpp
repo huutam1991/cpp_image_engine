@@ -169,10 +169,11 @@ class FluxImageGenerator
     Ctx ctx_{nullptr, sd_ctx_free};
     std::string prompt_;
     int long_edge_;
+    std::int64_t seed_;
 
 public:
-    FluxImageGenerator(const std::string& prompt, int long_edge)
-        : prompt_(prompt), long_edge_(long_edge)
+    FluxImageGenerator(const std::string& prompt, int long_edge, std::int64_t seed = SEED)
+        : prompt_(prompt), long_edge_(long_edge), seed_(seed)
     {
         validate_long_edge(long_edge);
 
@@ -270,14 +271,14 @@ public:
         check(sd_opt_set_tensors(gen.get(), "ref_images", refs, 1), "ref_images");
         check(sd_opt_set_int(gen.get(), "width", size.width), "width");
         check(sd_opt_set_int(gen.get(), "height", size.height), "height");
-        check(sd_opt_set_int(gen.get(), "seed", SEED), "seed");
+        check(sd_opt_set_int(gen.get(), "seed", seed_), "seed");
         check(sd_opt_set_int(gen.get(), "sample.steps", STEPS), "sample.steps");
         check(sd_opt_set_string(gen.get(), "sample.method", "euler"), "sample.method");
         check(sd_opt_set_float(gen.get(), "sample.guidance.txt_cfg", 1.0), "CFG");
         check(sd_opt_set_bool(gen.get(), "vae_tiling.enabled", true), "VAE tiling");
 
         std::cout << "FLUX 3 Image Klein Q4_K: " << size.width << "x" << size.height
-                  << ", " << STEPS << " steps, seed " << SEED << '\n' << std::flush;
+                  << ", " << STEPS << " steps, seed " << seed_ << '\n' << std::flush;
 
         Result result(nullptr, sd_result_free);
 
@@ -438,7 +439,7 @@ const char* BatchImageGenerator::default_prompt()
 
 int BatchImageGenerator::generate_single(
     const fs::path& input, const fs::path& output,
-    const std::string& prompt, int long_edge, int runs)
+    const std::string& prompt, int long_edge, int runs, std::int64_t seed)
 {
     validate_long_edge(long_edge);
 
@@ -449,7 +450,7 @@ int BatchImageGenerator::generate_single(
 
     const cv::Mat source = read_image(input);
     GpuMonitor monitor;
-    FluxImageGenerator generator(prompt, long_edge);
+    FluxImageGenerator generator(prompt, long_edge, seed);
     const cv::Mat image = generator.generate(source, runs);
 
     if (output.has_parent_path())

@@ -10,10 +10,11 @@ const props = defineProps({
     cancelling: Boolean,
     jobs: { type: Array, default: () => [] },
     detail: Object,
+    preset: Object,
 })
-const emit = defineEmits(['submit', 'select', 'cancel'])
-const input = ref('')
-const output = ref('')
+const emit = defineEmits(['submit', 'select', 'cancel', 'correct'])
+const input = ref(props.preset?.input || '')
+const output = ref(props.preset?.output || '')
 const maxPairs = ref(24)
 const edge = ref(640)
 const threshold = ref(80)
@@ -192,7 +193,10 @@ function run()
         <section class="panel">
             <div class="panel-heading">
                 <div><h2>Latest consistency report</h2><p>Heuristic temporal score / 100 — not measured accuracy or aesthetic quality.</p></div>
-                <button class="secondary small-button" @click="reload" :disabled="!input || !output">Refresh report</button>
+                <div class="correction-actions">
+                    <button class="secondary small-button" @click="reload" :disabled="!input || !output">Refresh report</button>
+                    <button v-if="report?.complete && report.review > 0" class="primary small-button" @click="emit('correct', { input, baseline: output, frame: 'all' })">Auto Fix All</button>
+                </div>
             </div>
             <div v-if="error" role="alert" class="analysis-alert">{{ error }}</div>
             <div v-if="!report" class="empty-state"><strong>{{ loading ? 'Reading report…' : 'No report available' }}</strong><span>Run analysis after scene detection and image generation.</span></div>
@@ -224,7 +228,11 @@ function run()
                     <div class="pagination analysis-pagination"><button class="secondary small-button" :disabled="page === 0" @click="page--">Previous</button><span class="small muted">Page {{ page + 1 }} / {{ pages }}</span><button class="secondary small-button" :disabled="page + 1 >= pages" @click="page++">Next</button></div>
                 </div>
                 <div v-if="selected" class="analysis-inspector">
-                    <div class="analysis-inspector-heading"><h3>Inspect pair {{ selected.previous_frame }} → {{ selected.frame }}</h3><code>{{ selected.name }}</code></div>
+                    <div class="analysis-inspector-heading"><h3>Inspect pair {{ selected.previous_frame }} → {{ selected.frame }}</h3>
+                        <div class="correction-actions"><code>{{ selected.name }}</code>
+                            <button v-if="report.complete && selected.status === 'review'" class="primary small-button"
+                                @click="emit('correct', { input, baseline: output, frame: selected.name })">Fix Selected Frame</button></div>
+                    </div>
                     <div class="analysis-values">
                         <div><span>Original motion</span><strong>{{ number(selected.source_motion_px) }} px</strong></div>
                         <div><span>Generated motion</span><strong>{{ number(selected.generated_motion_px) }} px</strong></div>

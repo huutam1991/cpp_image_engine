@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 
@@ -14,7 +15,8 @@ public:
         const std::filesystem::path& output,
         const std::string& prompt,
         int long_edge = 512,
-        int runs = 1);
+        int runs = 1,
+        std::int64_t seed = 42);
 
     static int generate_batch(
         const std::filesystem::path& input_dir,

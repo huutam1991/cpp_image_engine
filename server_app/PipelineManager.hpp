@@ -20,6 +20,10 @@ struct JobRequest
     std::string project;
     std::string output;
     std::string prompt;
+    std::string baseline;
+    std::string selected_frame = "all";
+    std::size_t max_repairs = 24;
+    std::size_t max_flux_calls = 0;
     int fps = 24;
     double threshold = 0.20;
     std::size_t max_frames = 24;
@@ -28,11 +32,6 @@ struct JobRequest
     int analysis_edge = 640;
     double min_score = 80.0;
     bool save_diagnostics = true;
-    std::string selected_frame = "all";
-    bool flux_fallback = false;
-    double min_gain = 0.5;
-    int smoothing_radius = 3;
-    double stabilization_strength = 0.85;
 };
 
 struct JobSnapshot
@@ -42,6 +41,7 @@ struct JobSnapshot
     std::string project;
     std::string video;
     std::string output;
+    std::string baseline;
     std::string state = "queued";
     std::string log;
     std::optional<int> exit_code;

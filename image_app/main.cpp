@@ -5,7 +5,6 @@
 #include "HttpServer.hpp"
 #include "TemporalConsistencyEngine.hpp"
 #include "FrameCorrectionEngine.hpp"
-#include "MotionStabilizationEngine.hpp"
 
 #include <charconv>
 #include <cstddef>
@@ -141,18 +140,22 @@ int main(int argc, char** argv) try
             static_cast<int>(analysis_edge), min_score, diagnostics == "1");
     }
 
-    if (argc >= 2 && std::string(argv[1]) == "stabilize")
+    if (argc >= 2 && std::string(argv[1]) == "correction")
     {
-        if (argc < 4 || argc > 7) throw std::invalid_argument("Usage: stabilize INPUT OUTPUT [EDGE] [RADIUS] [STRENGTH]");
-        return MotionStabilizationEngine::run(argv[2],argv[3],argc>4?std::stoi(argv[4]):640,argc>5?std::stoi(argv[5]):3,argc>6?std::stod(argv[6]):0.85);
-    }
+        if (argc < 5 || argc > 9)
+        {
+            std::cerr << "Usage: " << argv[0]
+                      << " correction INPUT_DIR BASELINE_DIR NEW_OUTPUT_DIR [all|FRAME_NAME] [MAX_REPAIRS] [MAX_FLUX_CALLS] [PROMPT]\n";
+            return 1;
+        }
 
-    if (argc >= 2 && std::string(argv[1]) == "correct")
-    {
-        if (argc < 5 || argc > 9) throw std::invalid_argument("Usage: correct SOURCE ORIGINAL CORRECTED [FRAME|all] [FLUX_0_OR_1] [EDGE] [MIN_GAIN]");
-        return FrameCorrectionEngine::run(argv[2],argv[3],argv[4],
-            argc>5?argv[5]:"all",argc>6?std::string(argv[6])=="1":false,
-            argc>7?std::stoi(argv[7]):640,argc>8?std::stod(argv[8]):0.5);
+        const std::string selected = argc > 5 ? argv[5] : "all";
+        const auto max_repairs = argc > 6 ? parse_count(argv[6]) : 24;
+        const auto max_flux_calls = argc > 7 ? parse_count(argv[7]) : 0;
+        const std::string prompt = argc > 8 ? argv[8] : "";
+
+        return FrameCorrectionEngine::run(argv[2], argv[3], argv[4], selected,
+                                          max_repairs, max_flux_calls, prompt);
     }
 
     if (argc < 3 || argc > 6)

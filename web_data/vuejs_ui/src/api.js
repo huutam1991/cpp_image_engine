@@ -55,10 +55,10 @@ export const api = {
     cancel: (id) => request('/jobs/' + id + '/cancel', 'POST', {}),
     consistency: (input, output, offset, limit, filter, signal) =>
         request('/consistency/' + name(input) + '/' + name(output) + '?offset=' + offset + '&limit=' + limit + '&filter=' + name(filter), 'GET', undefined, signal),
+    correction: (output, offset = 0, limit = 25, signal) =>
+        request('/corrections/' + name(output) + '?offset=' + offset + '&limit=' + limit, 'GET', undefined, signal),
     consistencyPreview: (input, output, run, filename) =>
         '/api/consistency/' + name(input) + '/' + name(output) + '/preview/' + name(run) + '/' + name(filename),
-    stabilizationReport: (project) => request('/stabilization/' + name(project)),
-    correctionReport: (project) => request('/correction/' + name(project)),
     scenes: (project) => request('/scenes/' + name(project)),
     frames: (kind, project, offset = 0, limit = 12, signal) =>
         request('/frames/' + kind + '/' + name(project) + '?offset=' + offset + '&limit=' + limit, 'GET', undefined, signal),

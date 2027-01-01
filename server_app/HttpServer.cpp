@@ -2,6 +2,7 @@
 #include "PipelineManager.hpp"
 #include "SceneDetector.hpp"
 #include "TemporalConsistencyEngine.hpp"
+#include "FrameCorrectionEngine.hpp"
 
 #include <httplib.h>
 #include <nlohmann/json.hpp>
@@ -86,6 +87,7 @@ Json job_json(const JobSnapshot& job, bool include_log)
         {"stage", job.stage},
         {"project", job.project},
         {"video", job.video},
+        {"baseline", job.baseline},
         {"output", job.output},
         {"state", job.state},
         {"progress_current", job.progress_current},
@@ -169,11 +171,10 @@ JobRequest parse_job(const std::string& text)
     job.analysis_edge = static_cast<int>(read_number(body, "analysis_edge", 640, 1280));
     job.min_score = body.value("min_score", 80.0);
     job.save_diagnostics = body.value("save_diagnostics", true);
-    job.selected_frame = body.value("selected_frame", std::string("all"));
-    job.flux_fallback = body.value("flux_fallback", false);
-    job.min_gain = body.value("min_gain", 0.5);
-    job.smoothing_radius = body.value("smoothing_radius", 3);
-    job.stabilization_strength = body.value("stabilization_strength", 0.85);
+    job.baseline = body.value("baseline", std::string{});
+    job.selected_frame = body.value("selected_frame", std::string{"all"});
+    job.max_repairs = static_cast<std::size_t>(read_number(body, "max_repairs", 24, 50000));
+    job.max_flux_calls = static_cast<std::size_t>(read_number(body, "max_flux_calls", 0, 50));
 
     return job;
 }
@@ -510,25 +511,6 @@ int HttpServer::run(int port, const fs::path& executable,
             res.set_content(read_file(path, 32 * 1024 * 1024), "image/png");
         });
 
-    server.Get(R"(/api/stabilization/([A-Za-z0-9_.-]+))",
-        [&](const httplib::Request& req, httplib::Response& res)
-    {
-        const auto dir=pipeline.workspace_path("output_image",req.matches[1].str());
-        const auto path=dir/"stabilization_report.json";
-        if(!fs::is_regular_file(path)){send_error(res,404,"No stabilization report");return;}
-        send_json(res,Json::parse(read_file(path,8*1024*1024)));
-    });
-
-    server.Get(R"(/api/correction/([A-Za-z0-9_.-]+))",
-        [&](const httplib::Request& req, httplib::Response& res)
-        {
-            const auto dir=pipeline.workspace_path("output_image",req.matches[1].str());
-            const auto path=dir/"correction_report.json";
-            if(!fs::is_regular_file(path) || fs::is_symlink(fs::symlink_status(path)))
-            { send_error(res,404,"No correction report"); return; }
-            send_json(res,Json::parse(read_file(path,16*1024*1024)));
-        });
-
     server.Get(R"(/api/consistency/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+))",
         [&](const httplib::Request& req, httplib::Response& res)
         {
@@ -594,6 +576,42 @@ int HttpServer::run(int port, const fs::path& executable,
 
             res.set_header("Cache-Control", "no-store");
             res.set_content(read_file(path, 32 * 1024 * 1024), "image/png");
+        });
+
+    server.Get(R"(/api/corrections/([A-Za-z0-9_.-]+))",
+        [&](const httplib::Request& req, httplib::Response& res)
+        {
+            const auto output = pipeline.workspace_path("output_image", req.matches[1].str());
+            const auto path = FrameCorrectionEngine::report_path(output);
+
+            if (!fs::is_regular_file(path) || fs::is_symlink(fs::symlink_status(path)))
+            {
+                send_error(res, 404, "Correction report not found.");
+                return;
+            }
+
+            const auto offset = req.has_param("offset") ? parse_number(req.get_param_value("offset")) : 0;
+            const auto limit = req.has_param("limit") ? parse_number(req.get_param_value("limit")) : 50;
+
+            if (limit == 0 || limit > 200)
+            {
+                throw std::invalid_argument("Invalid report page.");
+            }
+
+            auto report = Json::parse(read_file(path, 64 * 1024 * 1024));
+            const auto& rows = report.at("rows");
+            const auto first = std::min<std::uint64_t>(offset, rows.size());
+            const auto end = std::min<std::uint64_t>(rows.size(), first + limit);
+            Json items = Json::array();
+
+            for (auto i = first; i < end; ++i)
+            {
+                items.push_back(rows[i]);
+            }
+
+            report["row_total"] = rows.size();
+            report["rows"] = std::move(items);
+            send_json(res, report);
         });
 
     server.Get("/", [&](const httplib::Request&, httplib::Response& res)

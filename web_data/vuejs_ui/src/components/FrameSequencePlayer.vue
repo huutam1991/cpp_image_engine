@@ -7,6 +7,9 @@ const props = defineProps({
     outputProject: { type: String, default: '' },
     initialFrame: { type: String, default: '' },
     revision: { type: Number, default: 0 },
+    inputKind: { type: String, default: 'input' },
+    firstLabel: { type: String, default: 'Original' },
+    secondLabel: { type: String, default: 'Generated' },
 })
 
 const DECODED_BUDGET = 192 * 1024 * 1024
@@ -441,7 +444,7 @@ async function loadManifests()
     try
     {
         const [original, generated] = await Promise.all([
-            listFrameManifest('input', props.inputProject, controller.signal),
+            listFrameManifest(props.inputKind, props.inputProject, controller.signal),
             listFrameManifest('output', props.outputProject, controller.signal),
         ])
 
@@ -501,7 +504,7 @@ function onVisibilityChange()
     }
 }
 
-watch([() => props.inputProject, () => props.outputProject, () => props.revision], loadManifests, { immediate: true })
+watch([() => props.inputProject, () => props.outputProject, () => props.inputKind, () => props.revision], loadManifests, { immediate: true })
 watch(loop, updatePlan)
 watch([fps, speed], () =>
 {
@@ -549,17 +552,17 @@ onUnmounted(() =>
             <div class="comparison-title"><span>Synced playback</span><code data-testid="playback-frame">{{ currentFrame }}</code></div>
             <div class="comparison">
                 <figure>
-                    <figcaption class="player-caption">Original <span>{{ originalSize }}</span></figcaption>
+                    <figcaption class="player-caption">{{ firstLabel }} <span>{{ originalSize }}</span></figcaption>
                     <div class="preview player-preview">
-                        <canvas ref="originalCanvas" v-show="displayed >= 0" aria-label="Original playback"></canvas>
-                        <span v-if="displayed < 0" class="player-placeholder">Loading original…</span>
+                        <canvas ref="originalCanvas" v-show="displayed >= 0" :aria-label="firstLabel + ' playback'"></canvas>
+                        <span v-if="displayed < 0" class="player-placeholder">Loading {{ firstLabel.toLowerCase() }}…</span>
                     </div>
                 </figure>
                 <figure>
-                    <figcaption class="player-caption">Generated <span>{{ generatedSize }}</span></figcaption>
+                    <figcaption class="player-caption">{{ secondLabel }} <span>{{ generatedSize }}</span></figcaption>
                     <div class="preview player-preview">
-                        <canvas ref="generatedCanvas" v-show="displayed >= 0" aria-label="Generated playback"></canvas>
-                        <span v-if="displayed < 0" class="player-placeholder">Loading generated…</span>
+                        <canvas ref="generatedCanvas" v-show="displayed >= 0" :aria-label="secondLabel + ' playback'"></canvas>
+                        <span v-if="displayed < 0" class="player-placeholder">Loading {{ secondLabel.toLowerCase() }}…</span>
                     </div>
                 </figure>
             </div>

@@ -12,8 +12,20 @@ const view = ref('pipeline')
 const viewInfo = {
     pipeline: { breadcrumb: 'Pipeline', title: 'Video to animation', description: 'Manage video processing and image generation.' },
     frames: { breadcrumb: 'Frames', title: 'Frame explorer', description: 'Inspect original and generated frames, scene by scene.' },
-    correction: { breadcrumb: 'Correction', title: 'Frame correction', description: 'Repair review frames and compare playback.' },
     consistency: { breadcrumb: 'Consistency', title: 'Temporal consistency', description: 'Inspect motion, quality issues and drift between animated frames.' },
+    correction: { breadcrumb: 'Correction', title: 'Frame correction', description: 'Repair flagged frames and compare the corrected sequence with the original animation.' },
+}
+const correctionPreset = ref(null)
+const consistencyPreset = ref(null)
+function openCorrection(preset)
+{
+    correctionPreset.value = preset
+    view.value = 'correction'
+}
+function openConsistency(preset)
+{
+    consistencyPreset.value = preset
+    view.value = 'consistency'
 }
 const health = ref(null)
 const connected = ref(false)
@@ -200,7 +212,7 @@ onUnmounted(() =>
                 <button :class="{ current: view === 'pipeline' }" @click="view = 'pipeline'"><span class="nav-icon" aria-hidden="true">▤</span> Pipeline</button>
                 <button :class="{ current: view === 'frames' }" @click="view = 'frames'"><span class="nav-icon" aria-hidden="true">▧</span> Frame explorer</button>
                 <button :class="{ current: view === 'consistency' }" @click="view = 'consistency'"><span class="nav-icon" aria-hidden="true">↝</span> Consistency</button>
-                <button :class="{ current: view === 'correction' }" @click="view = 'correction'"><span class="nav-icon">✦</span> Frame correction</button>
+                <button :class="{ current: view === 'correction' }" @click="view = 'correction'"><span class="nav-icon" aria-hidden="true">✦</span> Frame correction</button>
             </nav>
             <div class="sidebar-bottom">
                 <span class="small muted">Workspace</span>
@@ -241,10 +253,12 @@ onUnmounted(() =>
                 </div>
 
                 <FrameBrowser v-if="view === 'frames'" :workspace="workspace" @refresh="refreshWorkspace" />
-                <CorrectionPanel v-if="view === 'correction'" :workspace="workspace" :connected="connected" :jobs="jobs" :submitting="submitting" @submit="submit" />
                 <ConsistencyPanel v-if="view === 'consistency'" :workspace="workspace" :connected="connected"
                     :submitting="submitting" :cancelling="cancelling" :jobs="jobs" :detail="detail"
-                    @submit="submit" @select="selectJob" @cancel="cancel" />
+                    :preset="consistencyPreset" @submit="submit" @select="selectJob" @cancel="cancel" @correct="openCorrection" />
+                <CorrectionPanel v-if="view === 'correction'" :workspace="workspace" :connected="connected"
+                    :submitting="submitting" :cancelling="cancelling" :jobs="jobs" :detail="detail" :preset="correctionPreset"
+                    @submit="submit" @select="selectJob" @cancel="cancel" @inspect="openConsistency" />
             </div>
         </main>
     </div>

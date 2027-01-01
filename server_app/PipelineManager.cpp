@@ -262,32 +262,37 @@ std::vector<std::string> PipelineManager::make_command(const JobRequest& r) cons
             std::to_string(r.max_pairs), std::to_string(r.analysis_edge),
             std::to_string(r.min_score), r.save_diagnostics ? "1" : "0"});
     }
-    else if (r.stage == "stabilize")
+    else if (r.stage == "correction")
     {
-        const auto original=workspace_path("output_image",r.output);
-        const auto stabilized=workspace_path("output_image",r.output+"_stabilized");
-        if(r.output.ends_with("_stabilized") || !fs::is_directory(original) ||
-           r.analysis_edge<160 || r.analysis_edge>1280 || r.smoothing_radius<1 || r.smoothing_radius>30 ||
-           !std::isfinite(r.stabilization_strength) || r.stabilization_strength<0 || r.stabilization_strength>1)
-            throw std::invalid_argument("Invalid stabilization request");
-        args.insert(args.end(),{"stabilize",original.string(),stabilized.string(),
-            std::to_string(r.analysis_edge),std::to_string(r.smoothing_radius),std::to_string(r.stabilization_strength)});
-    }
-    else if (r.stage == "correct")
-    {
-        const auto source=workspace_path("input_image",r.project);
-        const auto original=workspace_path("output_image",r.output);
-        const auto corrected=workspace_path("output_image",r.output+"_corrected");
-        if (r.output.ends_with("_corrected") || !fs::is_directory(source) || !fs::is_directory(original) ||
-            r.analysis_edge<160 || r.analysis_edge>1280 || !std::isfinite(r.min_gain) || r.min_gain<0 || r.min_gain>100 ||
-            (r.selected_frame!="all" && !std::regex_match(r.selected_frame,std::regex(R"(frame_[0-9]{8}\.png)"))))
-            throw std::invalid_argument("Invalid correction request");
-        args.insert(args.end(),{"correct",source.string(),original.string(),corrected.string(),r.selected_frame,
-            r.flux_fallback?"1":"0",std::to_string(r.analysis_edge),std::to_string(r.min_gain)});
+        static const std::regex frame_pattern(R"(frame_[0-9]{8}\.png)");
+
+        if (r.max_repairs > 50000 || r.max_flux_calls > 50 ||
+            (r.selected_frame != "all" && !std::regex_match(r.selected_frame, frame_pattern)) ||
+            r.prompt.size() > 16000 || r.prompt.find('\0') != std::string::npos)
+        {
+            throw std::invalid_argument("Invalid correction settings.");
+        }
+
+        const auto input = workspace_path("input_image", r.project);
+        const auto baseline = workspace_path("output_image", r.baseline);
+        const auto output = workspace_path("output_image", r.output);
+
+        if (!fs::is_directory(input) || !fs::is_directory(baseline) || fs::exists(output))
+        {
+            throw std::invalid_argument("Choose existing source and baseline, and a NEW corrected project.");
+        }
+
+        args.insert(args.end(), {"correction", input.string(), baseline.string(), output.string(),
+            r.selected_frame, std::to_string(r.max_repairs), std::to_string(r.max_flux_calls)});
+
+        if (!r.prompt.empty())
+        {
+            args.push_back(r.prompt);
+        }
     }
     else
     {
-        throw std::invalid_argument("Unknown stage. Use download, extract, scene, batch or consistency.");
+        throw std::invalid_argument("Unknown stage. Use download, extract, scene, batch, consistency or correction.");
     }
 
     return args;
@@ -300,6 +305,7 @@ std::uint64_t PipelineManager::submit(const JobRequest& request)
     job->snapshot.stage = request.stage;
     job->snapshot.project = request.project;
     job->snapshot.video = request.video;
+    job->snapshot.baseline = request.baseline;
     job->snapshot.output = request.output.empty() ? request.project : request.output;
 
     std::uint64_t id;
@@ -438,14 +444,12 @@ void PipelineManager::append_log(const std::shared_ptr<Job>& job, const std::str
         }
     }
 
-    static const std::regex stabilization_progress(R"(Stabilized ([0-9]+)/([0-9]+) frames)");
-    static const std::regex correction_progress(R"(Corrected ([0-9]+)/([0-9]+) frames)");
     static const std::regex consistency_progress(R"(Analyzed ([0-9]+)/([0-9]+) pairs)");
+    static const std::regex correction_progress(R"(Corrected ([0-9]+)/([0-9]+) targets)");
     const auto* pattern = info.stage == "scene" ? &scene_progress :
                           info.stage == "batch" ? &batch_progress :
                           info.stage == "consistency" ? &consistency_progress :
-                          info.stage == "correct" ? &correction_progress :
-                          info.stage == "stabilize" ? &stabilization_progress : nullptr;
+                          info.stage == "correction" ? &correction_progress : nullptr;
 
     if (pattern)
     {
