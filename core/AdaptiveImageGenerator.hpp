@@ -4,10 +4,12 @@
 #include <filesystem>
 #include <string>
 
+struct AdaptiveKeyframeSettings;
+
 class AdaptiveImageGenerator
 {
 public:
-    static std::filesystem::path report_path(const std::filesystem::path& output);
+    static std::filesystem::path report_path(const std::filesystem::path& output, bool adaptive = false);
 
     // baseline "-" generates a new scene anchor; other paths reuse available scene starts.
     static int run(const std::filesystem::path& input,
@@ -19,5 +21,6 @@ public:
                    double min_coverage = 0.93,
                    std::size_t max_flux_calls = 0,
                    const std::string& prompt = "",
-                   const std::string& motion_mode = "farneback");
+                   const std::string& motion_mode = "farneback",
+                   const AdaptiveKeyframeSettings* adaptive = nullptr);
 };

@@ -1,4 +1,5 @@
 #include "AdaptiveImageGenerator.hpp"
+#include "AdaptiveKeyframeEngine.hpp"
 #include "MotionPropagationEngine.hpp"
 #include "BatchImageGenerator.hpp"
 #include "SceneDetector.hpp"
@@ -18,6 +19,7 @@
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
+#include <vector>
 
 namespace fs = std::filesystem;
 using Json = nlohmann::json;
@@ -81,9 +83,9 @@ cv::Mat resize_source(const cv::Mat& raw, cv::Size size)
     return resized;
 }
 
-void save_png(const fs::path& path, const cv::Mat& image)
+void save_png(const fs::path& path, const cv::Mat& image, const fs::path& work)
 {
-    const auto temp = path.parent_path() / ".propagation" / "frame.tmp.png";
+    const auto temp = work / "frame.tmp.png";
     if (!cv::imwrite(temp.string(), image, {cv::IMWRITE_PNG_COMPRESSION, 3}))
     {
         throw std::runtime_error("Cannot save frame: " + path.string());
@@ -97,9 +99,9 @@ void update_count(Json& report, const char* key)
 }
 }
 
-fs::path AdaptiveImageGenerator::report_path(const fs::path& output)
+fs::path AdaptiveImageGenerator::report_path(const fs::path& output, bool adaptive)
 {
-    const auto folder = output / ".propagation";
+    const auto folder = output / (adaptive ? ".adaptive" : ".propagation");
     reject_link(output);
     reject_link(folder);
     reject_link(folder / "report.json");
@@ -110,8 +112,12 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                                 const fs::path& output, std::size_t max_frames,
                                 int long_edge, int analysis_edge, double min_coverage,
                                 std::size_t max_flux_calls, const std::string& prompt,
-                                const std::string& motion_mode)
+                                const std::string& motion_mode, const AdaptiveKeyframeSettings* adaptive)
 {
+    if (adaptive)
+    {
+        AdaptiveKeyframePolicy::validate(*adaptive);
+    }
     const bool learned = motion_mode == "raft" || motion_mode == "raft_ebsynth";
     const bool synthesize = motion_mode == "raft_ebsynth";
     if ((!learned && motion_mode != "farneback") || (learned && analysis_edge > 768))
@@ -201,13 +207,16 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
     }
 
     std::size_t needed = 0;
+    std::vector<bool> scene_reuse;
     for (const auto& scene : scenes)
     {
         if (scene.first_frame >= count)
         {
             break;
         }
-        if (!reuse || !regular(baseline / frames[scene.first_frame].filename()))
+        const bool use_existing = reuse && regular(baseline / frames[scene.first_frame].filename());
+        scene_reuse.push_back(use_existing);
+        if (!use_existing)
         {
             ++needed;
         }
@@ -222,8 +231,9 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
     {
         throw std::runtime_error("Output directory already exists or cannot be created.");
     }
-    fs::create_directory(output / ".propagation");
-    const auto path = report_path(output);
+    const auto work = output / (adaptive ? ".adaptive" : ".propagation");
+    fs::create_directory(work);
+    const auto path = report_path(output, adaptive != nullptr);
     Json report{
         {"input_project", source.filename().string()},
         {"baseline_project", reuse ? fs::canonical(baseline).filename().string() : ""},
@@ -238,6 +248,21 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
         {"generation_seconds", 0.0},
         {"phase", "propagating"}, {"complete", false}, {"rows", Json::array()}
     };
+    if (adaptive)
+    {
+        report["adaptive_keyframes"] = 0;
+        report["budget_limited_frames"] = 0;
+        report["deferred_frames"] = 0;
+        report["anchor_frames"] = Json::array();
+        report["max_flux_calls"] = max_flux_calls;
+        report["reserved_scene_calls"] = needed;
+        report["adaptive_settings"] = {
+            {"min_gap", adaptive->min_gap}, {"max_gap", adaptive->max_gap},
+            {"local_risk_threshold", adaptive->local_risk_threshold},
+            {"motion_threshold_px", adaptive->motion_threshold_px},
+            {"preserve_background", adaptive->preserve_background}
+        };
+    }
     write_report(path, report);
     std::cout << "Propagated 0/" << count << " frames; " << needed
               << " new scene anchors required.\n";
@@ -265,6 +290,32 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
         cv::Size source_size, render_size, small_size;
         cv::Mat anchor_source, anchor_cartoon, previous_source, previous_cartoon, previous_mask;
         std::size_t scene_id = 0;
+        std::size_t anchor_index = 0;
+        std::size_t remaining_scene_calls = needed;
+        bool pending_refresh = false;
+        AdaptiveKeyframeMetrics pending_metrics;
+        cv::Mat pending_background, pending_repair;
+        bool pending_camera_supported = false;
+        // One generation path shared by scene starts and adaptive refreshes.
+        const auto generate_anchor = [&](std::size_t index, int generation_edge)
+        {
+            if (report.at("flux_calls").get<std::size_t>() >= max_flux_calls)
+            {
+                throw std::runtime_error("FLUX budget exhausted.");
+            }
+            raft.stop();
+            const auto candidate = work / "keyframe.png";
+            update_count(report, "flux_calls");
+            write_report(path, report);
+            if (BatchImageGenerator::generate_single(frames[index], candidate,
+                    actual_prompt, generation_edge, 1) != 0)
+            {
+                throw std::runtime_error("FLUX keyframe generation failed.");
+            }
+            auto image = load(candidate);
+            fs::remove(candidate);
+            return image;
+        };
         for (std::size_t i = 0; i < count; ++i)
         {
             while (i > scenes.at(scene_id).last_frame)
@@ -285,12 +336,16 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
             const auto current = resize_source(raw, small_size);
             PropagationResult result;
             std::string method;
+            AdaptiveKeyframeMetrics metrics;
+            AdaptiveKeyframeDecision decision;
+            double retained_background = 0.0;
+            const std::size_t age_before = i == scene.first_frame ? 0 : i - anchor_index;
             const auto destination = output / frames[i].filename();
 
             if (i == scene.first_frame)
             {
                 const auto existing = baseline / frames[i].filename();
-                if (reuse && regular(existing))
+                if (scene_reuse.at(scene_id))
                 {
                     anchor_cartoon = load(existing);
                     method = "reused_keyframe";
@@ -298,19 +353,12 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                 }
                 else
                 {
-                    // Close the RAFT GPU worker before FLUX to avoid competing
-                    // for the RTX 3060's 6 GiB VRAM. It restarts lazily afterwards.
-                    raft.stop();
-                    const auto candidate = output / ".propagation" / "keyframe.png";
-                    update_count(report, "flux_calls");
-                    write_report(path, report);
-                    if (BatchImageGenerator::generate_single(frames[i], candidate,
-                            actual_prompt, long_edge, 1) != 0)
+                    --remaining_scene_calls;
+                    if (adaptive)
                     {
-                        throw std::runtime_error("FLUX keyframe generation failed.");
+                        report["reserved_scene_calls"] = remaining_scene_calls;
                     }
-                    anchor_cartoon = load(candidate);
-                    fs::remove(candidate);
+                    anchor_cartoon = generate_anchor(i, long_edge);
                     method = "new_keyframe";
                     update_count(report, "new_keyframes");
                 }
@@ -330,6 +378,13 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                 {
                     throw std::runtime_error("Keyframe aspect ratio differs too much from source.");
                 }
+                anchor_index = i;
+                pending_refresh = false;
+                if (adaptive)
+                {
+                    report["anchor_frames"].push_back(i);
+                    decision.reason = "scene_start";
+                }
                 anchor_source = current;
                 result.image = anchor_cartoon.clone();
                 result.confidence = cv::Mat(small_size, CV_8UC1, cv::Scalar(255));
@@ -339,13 +394,74 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
             {
                 result = MotionPropagationEngine::propagate(anchor_source, anchor_cartoon,
                              current, previous_source, previous_cartoon, previous_mask,
-                             analyzer, synthesize);
+                             analyzer, synthesize || adaptive != nullptr);
                 method = "propagated";
+                if (adaptive)
+                {
+                    metrics = AdaptiveKeyframeEngine::measure(result, previous_source, current, *adaptive);
+                    // Exact repeats are generally free, but do not perpetuate
+                    // a known bad warp if it was previously deferred by min gap.
+                    if (metrics.unchanged && pending_refresh)
+                    {
+                        metrics = pending_metrics;
+                        metrics.unchanged = false;
+                        result.background_mask = pending_background;
+                        result.repair_mask = pending_repair;
+                        result.camera_supported = pending_camera_supported;
+                    }
+                    decision = AdaptiveKeyframePolicy::decide(*adaptive, metrics,
+                        age_before, min_coverage, report.at("flux_calls").get<std::size_t>(),
+                        max_flux_calls, remaining_scene_calls);
+                    if (decision.generate)
+                    {
+                        std::cout << "Adaptive FLUX anchor at frame " << i << " | "
+                                  << decision.reason << " | previous anchor " << anchor_index << '\n';
+                        // Match the actual initial keyframe when a previously generated
+                        // scene start is reused at another configured long edge.
+                        auto fresh = generate_anchor(i, std::max(render_size.width, render_size.height));
+                        if (fresh.size() != render_size || fresh.type() != anchor_cartoon.type())
+                        {
+                            throw std::runtime_error("Adaptive anchor size differs from first keyframe.");
+                        }
+                        if (adaptive->preserve_background)
+                        {
+                            retained_background = AdaptiveKeyframeEngine::preserve_static_background(result, fresh);
+                        }
+                        anchor_source = current;
+                        anchor_cartoon = fresh;
+                        anchor_index = i;
+                        result.image = fresh.clone();
+                        result.confidence = cv::Mat(small_size, CV_8UC1, cv::Scalar(255));
+                        result.coverage = result.anchor_coverage = 1.0;
+                        result.history_coverage = 0.0;
+                        // A new anchor provides pixels but is not proof of accuracy.
+                        method = "adaptive_keyframe";
+                        update_count(report, "new_keyframes");
+                        update_count(report, "adaptive_keyframes");
+                        report["anchor_frames"].push_back(i);
+                    }
+                    else if (decision.budget_limited)
+                    {
+                        update_count(report, "budget_limited_frames");
+                    }
+                    else if (decision.requested)
+                    {
+                        update_count(report, "deferred_frames");
+                    }
+                    pending_refresh = decision.requested && !decision.generate;
+                    if (pending_refresh)
+                    {
+                        pending_metrics = metrics;
+                        pending_background = result.background_mask;
+                        pending_repair = result.repair_mask;
+                        pending_camera_supported = result.camera_supported;
+                    }
+                }
                 if (synthesize)
                 {
                     const auto synthesis_start = Clock::now();
                     EbSynthEngine::repair(anchor_source, anchor_cartoon, current, result,
-                                          output / ".propagation" / "ebsynth_work");
+                                          work / "ebsynth_work");
                     if (result.ebsynth_applied)
                     {
                         method = "ebsynth_repair";
@@ -354,20 +470,24 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                             std::chrono::duration<double>(Clock::now() - synthesis_start).count();
                     }
                 }
-                update_count(report, "propagated_frames");
+                if (method != "adaptive_keyframe")
+                {
+                    update_count(report, "propagated_frames");
+                }
             }
 
             // Patch synthesis is an estimate, not proof of geometry. Always
             // expose reconstructed frames for human review.
-            const bool review = result.coverage < min_coverage || result.ebsynth_applied;
+            const bool review = result.coverage < min_coverage || result.ebsynth_applied ||
+                (adaptive && decision.requested);
             if (review)
             {
                 update_count(report, "review");
             }
-            save_png(destination, result.image);
+            save_png(destination, result.image, work);
             report["rows"].push_back({
                 {"frame", i}, {"name", frames[i].filename().string()}, {"scene", scene_id},
-                {"anchor_frame", scene.first_frame}, {"method", method},
+                {"anchor_frame", anchor_index}, {"method", method},
                 {"coverage", result.coverage}, {"anchor_coverage", result.anchor_coverage},
                 {"history_coverage", result.history_coverage}, {"background_lock", result.background_lock},
                 {"camera_dx", result.camera_supported ? Json(result.camera_dx) : Json(nullptr)},
@@ -376,12 +496,26 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                 {"synthesis_fraction", result.synthesis_fraction},
                 {"status", review ? "review" : "pass"}
             });
+            if (adaptive)
+            {
+                auto& row = report["rows"].back();
+                row["anchor_age"] = i - anchor_index;
+                row["age_before"] = age_before;
+                row["trigger"] = decision.reason;
+                row["local_risk"] = metrics.local_risk;
+                row["risk_fraction"] = metrics.risk_fraction;
+                row["local_motion"] = metrics.local_motion;
+                row["pre_refresh_anchor_coverage"] = metrics.anchor_coverage;
+                row["retained_background"] = retained_background;
+                row["budget_limited"] = decision.budget_limited;
+                row["anchor_deferred"] = decision.requested && !decision.generate && !decision.budget_limited;
+            }
             report["processed_frames"] = i + 1;
             report["generation_seconds"] = std::chrono::duration<double>(Clock::now() - started).count();
             previous_source = current;
             previous_cartoon = result.image;
             previous_mask = result.confidence;
-            if (i < 24 || (i + 1) % 10 == 0 || i + 1 == count)
+            if (i < 24 || (i + 1) % 10 == 0 || i + 1 == count || method == "adaptive_keyframe")
             {
                 write_report(path, report);
             }

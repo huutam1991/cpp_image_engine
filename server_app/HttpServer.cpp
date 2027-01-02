@@ -4,6 +4,7 @@
 #include "TemporalConsistencyEngine.hpp"
 #include "FrameCorrectionEngine.hpp"
 #include "AdaptiveImageGenerator.hpp"
+#include "AdaptiveKeyframeEngine.hpp"
 
 #include <httplib.h>
 #include <nlohmann/json.hpp>
@@ -173,6 +174,11 @@ JobRequest parse_job(const std::string& text)
     job.min_score = body.value("min_score", 80.0);
     job.propagation_coverage = body.value("propagation_coverage", 0.93);
     job.motion_mode = body.value("motion_mode", std::string("farneback"));
+    job.min_anchor_gap = static_cast<std::size_t>(read_number(body, "min_anchor_gap", 3, 240));
+    job.max_anchor_gap = static_cast<std::size_t>(read_number(body, "max_anchor_gap", 8, 240));
+    job.local_risk_threshold = body.value("local_risk_threshold", 0.12);
+    job.motion_threshold_px = body.value("motion_threshold_px", 6.0);
+    job.preserve_background = body.value("preserve_background", true);
     job.save_diagnostics = body.value("save_diagnostics", true);
     job.baseline = body.value("baseline", std::string{});
     job.selected_frame = body.value("selected_frame", std::string{"all"});
@@ -581,11 +587,12 @@ int HttpServer::run(int port, const fs::path& executable,
             res.set_content(read_file(path, 32 * 1024 * 1024), "image/png");
         });
 
-    server.Get(R"(/api/propagation/([A-Za-z0-9_.-]+))",
+    server.Get(R"(/api/(propagation|adaptive)/([A-Za-z0-9_.-]+))",
         [&](const httplib::Request& req, httplib::Response& res)
         {
-            const auto output = pipeline.workspace_path("output_image", req.matches[1].str());
-            const auto path = AdaptiveImageGenerator::report_path(output);
+            const auto output = pipeline.workspace_path("output_image", req.matches[2].str());
+            const auto path = req.matches[1].str() == "adaptive" ?
+                AdaptiveKeyframeEngine::report_path(output) : AdaptiveImageGenerator::report_path(output);
 
             if (!fs::is_regular_file(path) || fs::is_symlink(fs::symlink_status(path)))
             {

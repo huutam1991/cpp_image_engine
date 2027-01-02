@@ -3,6 +3,7 @@
 #include "SceneDetector.hpp"
 #include "BatchImageGenerator.hpp"
 #include "AdaptiveImageGenerator.hpp"
+#include "AdaptiveKeyframeEngine.hpp"
 #include "HttpServer.hpp"
 #include "TemporalConsistencyEngine.hpp"
 #include "FrameCorrectionEngine.hpp"
@@ -158,6 +159,36 @@ int main(int argc, char** argv) try
             argc > 9 ? parse_count(argv[9]) : 0,
             argc > 10 ? argv[10] : "",
             argc > 11 ? argv[11] : "farneback");
+    }
+
+    if (argc >= 2 && std::string(argv[1]) == "adaptive")
+    {
+        if (argc < 5 || argc > 17)
+        {
+            std::cerr << "Usage: " << argv[0]
+                      << " adaptive INPUT KEYFRAME_DIR_OR_DASH OUTPUT [MAX_FRAMES] [LONG_EDGE] [ANALYSIS_EDGE] [MIN_COVERAGE] [MAX_FLUX_CALLS] [PROMPT] [farneback|raft] [MIN_GAP] [MAX_GAP] [LOCAL_RISK] [MOTION_PX] [PRESERVE_BACKGROUND_0_OR_1]\n";
+            return 1;
+        }
+
+        AdaptiveKeyframeSettings settings;
+        settings.min_gap = argc > 12 ? parse_count(argv[12]) : 3;
+        settings.max_gap = argc > 13 ? parse_count(argv[13]) : 8;
+        settings.local_risk_threshold = argc > 14 ? std::stod(argv[14]) : 0.12;
+        settings.motion_threshold_px = argc > 15 ? std::stod(argv[15]) : 6.0;
+        const std::string preserve = argc > 16 ? argv[16] : "1";
+        if (preserve != "0" && preserve != "1")
+        {
+            throw std::invalid_argument("Preserve background must be 0 or 1.");
+        }
+        settings.preserve_background = preserve == "1";
+        return AdaptiveKeyframeEngine::run(argv[2], argv[3], argv[4],
+            argc > 5 ? parse_count(argv[5]) : 24,
+            argc > 6 ? std::stoi(argv[6]) : 1024,
+            argc > 7 ? std::stoi(argv[7]) : 640,
+            argc > 8 ? std::stod(argv[8]) : 0.93,
+            argc > 9 ? parse_count(argv[9]) : 8,
+            argc > 10 ? argv[10] : "",
+            argc > 11 ? argv[11] : "raft", settings);
     }
 
     if (argc >= 2 && std::string(argv[1]) == "correction")

@@ -33,6 +33,11 @@ struct JobRequest
     double min_score = 80.0;
     double propagation_coverage = 0.93;
     std::string motion_mode = "farneback";
+    std::size_t min_anchor_gap = 3;
+    std::size_t max_anchor_gap = 8;
+    double local_risk_threshold = 0.12;
+    double motion_threshold_px = 6.0;
+    bool preserve_background = true;
     bool save_diagnostics = true;
 };
 
