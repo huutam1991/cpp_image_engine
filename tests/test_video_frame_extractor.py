@@ -130,6 +130,33 @@ def main():
         assert [p.read_bytes() for p in sorted(selected_vfr.glob("frame_*.png"))] == [
             (full_vfr / f"frame_{i:08}.png").read_bytes() for i in expected]
         assert (selected_vfr / ".frame_cuts").read_text() == str(sum(0.1 <= t - timestamps[0] < 0.3 for t in timestamps)) + "\n"
+        # Regression: VP9/MP4 with a millisecond timebase, matching the
+        # reported 30-fps extraction failure on FFmpeg 4.2. Metadata-free
+        # frames must not rely on the metadata=add filter.
+        vp9 = root / "vp9.mp4"
+        run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=32x32:rate=30",
+            "-frames:v", "5431", "-c:v", "libvpx-vp9", "-deadline", "realtime",
+            "-cpu-used", "8", "-video_track_timescale", "1000", "-y", str(vp9))
+        single = root / "vp9_single"
+        run(str(driver), "extract", str(vp9), str(single), "0", "63195:123479")
+        single_frames = sorted(single.glob("frame_*.png"))
+        assert [p.name for p in single_frames] == [f"frame_{i:08}.png" for i in range(1809)]
+        assert (single / ".frame_cuts").read_text() == ""
+        assert not (single / ".selected_frame_segments.tmp").exists()
+        assert run(str(driver), "metadata", str(single)).split()[1:] == probe(vp9)[1:]
+
+        multiple = root / "vp9_multiple"
+        # First interval has no frame, and the last uses a precise
+        # millisecond boundary at a large timestamp.
+        run(str(driver), "extract", str(vp9), str(multiple), "0",
+            "1:2,63195:123479,170033:170100")
+        multi_frames = sorted(multiple.glob("frame_*.png"))
+        assert [p.name for p in multi_frames] == [f"frame_{i:08}.png" for i in range(1811)]
+        assert (multiple / ".frame_cuts").read_text() == "1809\n"
+        assert all(a.read_bytes() == b.read_bytes() for a, b in zip(single_frames, multi_frames))
+        assert not (multiple / ".selected_frame_segments.tmp").exists()
+        assert run(str(driver), "metadata", str(multiple)).split()[1:] == probe(vp9)[1:]
+        print("PASS: VP9 selected range produced 1809 frames; multiple intervals preserved exact cut indices")
         assert run(str(driver), "metadata", str(root)) == ""
         print("PASS: exact source FPS, native CFR/VFR counts, fractional/custom FPS, metadata, invalid rates, overwrite protection, disjoint CFR/VFR selection and cut indices")
 

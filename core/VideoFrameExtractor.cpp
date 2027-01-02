@@ -124,7 +124,7 @@ struct SpawnActions
         const int error = posix_spawn_file_actions_init(&actions);
         if (error)
         {
-            throw std::system_error(error, std::generic_category(), "ffprobe spawn actions");
+            throw std::system_error(error, std::generic_category(), "FFmpeg subprocess spawn actions");
         }
     }
     ~SpawnActions()
@@ -137,7 +137,7 @@ void check_spawn(int error)
 {
     if (error)
     {
-        throw std::system_error(error, std::generic_category(), "Cannot start ffprobe");
+        throw std::system_error(error, std::generic_category(), "Cannot configure or start FFmpeg subprocess");
     }
 }
 
@@ -272,68 +272,207 @@ std::string selection_filter(const std::vector<VideoTimeRange>& ranges,
         filter += range_expression(ranges[i]);
     }
     filter += "'";
-    // Tag each emitted frame with its selected segment, then write tags to
-    // stdout. The child redirects stdout to a temporary sidecar, not its log.
-    for (std::size_t i = 0; i < ranges.size(); ++i)
+    // Older FFmpeg (including 4.2 on Ubuntu 20.04) skips metadata=add
+    // when a decoded frame has no metadata dictionary. Read the actual
+    // selected timestamps instead; no estimation from average FPS.
+    if (ranges.size() > 1)
     {
-        filter += ",metadata=mode=add:key=image_engine.segment:value=" +
-            std::to_string(i) + ":enable='" + range_expression(ranges[i]) + "'";
+        filter += ",showinfo=checksum=0";
     }
-    filter += ",metadata=mode=print:key=image_engine.segment:file='pipe\\:1'";
     return filter;
 }
 
-void save_selection_cuts(const fs::path& target, const fs::path& tags,
-                         std::size_t frame_count, std::size_t segment_count)
+struct SelectionCuts
 {
-    std::ifstream in(tags);
-    if (!in)
-    {
-        throw std::runtime_error("Cannot read extraction segment metadata.");
-    }
+    const std::vector<VideoTimeRange>& ranges;
     std::vector<std::size_t> cuts;
-    std::string line;
-    std::optional<std::size_t> previous;
-    std::size_t index = 0;
+    std::size_t frame_count = 0;
+    std::size_t segment = 0;
     std::size_t observed_segments = 0;
-    constexpr std::string_view prefix = "image_engine.segment=";
-    while (std::getline(in, line))
+    double time_base = 0;
+
+    explicit SelectionCuts(const std::vector<VideoTimeRange>& selected_ranges)
+        : ranges(selected_ranges)
     {
-        if (!line.starts_with(prefix))
+    }
+
+    // showinfo provides integer PTS and the input timebase, even for
+    // metadata-free VP9 frames. Do not use the rounded pts_time field.
+    bool consume(std::string_view line)
+    {
+        const auto prefix = line.find("[Parsed_showinfo_");
+        if (prefix == std::string_view::npos)
         {
-            continue;
+            return false;
         }
-        std::size_t segment = 0;
-        const auto value = std::string_view(line).substr(prefix.size());
-        const auto parsed = std::from_chars(value.data(), value.data() + value.size(), segment);
-        if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() ||
-            segment >= segment_count || (previous && segment < *previous))
+        const auto header = line.find("] ", prefix);
+        if (header == std::string_view::npos)
         {
-            throw std::runtime_error("Invalid extraction segment metadata.");
+            return false;
         }
-        if (!previous || segment != *previous)
+        line.remove_prefix(header + 2);
+        constexpr std::string_view config = "config in time_base: ";
+        if (line.starts_with(config))
         {
-            ++observed_segments;
-            if (previous)
+            line.remove_prefix(config.size());
+            const auto rate = parse_rate(std::string(line.substr(0, line.find(','))), "timebase");
+            if (!rate)
             {
-                cuts.push_back(index);
+                throw std::runtime_error("Invalid extraction timestamp timebase.");
+            }
+            time_base = rate->fps;
+        }
+        else if (line.starts_with("n:"))
+        {
+            const auto field = line.find(" pts:");
+            if (field == std::string_view::npos || time_base <= 0)
+            {
+                throw std::runtime_error("Missing extraction timestamp or timebase.");
+            }
+            line.remove_prefix(field + 5);
+            const auto first = line.find_first_not_of(' ');
+            if (first == std::string_view::npos)
+            {
+                throw std::runtime_error("Missing extraction timestamp.");
+            }
+            line.remove_prefix(first);
+            std::int64_t pts = 0;
+            const auto parsed = std::from_chars(line.data(), line.data() + line.size(), pts);
+            if (parsed.ec != std::errc{} || parsed.ptr == line.data() + line.size() || *parsed.ptr != ' ')
+            {
+                throw std::runtime_error("Invalid extraction timestamp.");
+            }
+
+            // Apply the same half-open interval expression as FFmpeg select.
+            const double ms = static_cast<double>(pts) * time_base * 1000.0 + 0.000001;
+            const auto previous = segment;
+            while (segment < ranges.size() && ms >= ranges[segment].end_ms)
+            {
+                ++segment;
+            }
+            if (segment == ranges.size() || ms < ranges[segment].start_ms)
+            {
+                throw std::runtime_error("Extracted timestamp outside the selected intervals.");
+            }
+            if (frame_count == 0 || segment != previous)
+            {
+                ++observed_segments;
+                if (frame_count != 0)
+                {
+                    cuts.push_back(frame_count);
+                }
+            }
+            ++frame_count;
+        }
+        // Suppress per-frame showinfo diagnostics, not FFmpeg progress.
+        return true;
+    }
+};
+
+int run_extraction(std::vector<char*>& argv, SelectionCuts* selection)
+{
+    pid_t pid = 0;
+    if (!selection)
+    {
+        check_spawn(posix_spawnp(&pid, argv[0], nullptr, nullptr, argv.data(), environ));
+        return wait_for_child(pid);
+    }
+
+    int pipe_fds[2];
+    if (pipe2(pipe_fds, O_CLOEXEC) != 0)
+    {
+        throw std::system_error(errno, std::generic_category(), "Cannot create extraction timestamp pipe");
+    }
+    Fd reader{pipe_fds[0]}, writer{pipe_fds[1]};
+    SpawnActions actions;
+    check_spawn(posix_spawn_file_actions_adddup2(&actions.actions, writer.value, STDERR_FILENO));
+    check_spawn(posix_spawn_file_actions_addclose(&actions.actions, reader.value));
+    check_spawn(posix_spawn_file_actions_addclose(&actions.actions, writer.value));
+    check_spawn(posix_spawnp(&pid, argv[0], &actions.actions, nullptr, argv.data(), environ));
+    writer.close_now();
+    try
+    {
+        std::string pending;
+        const auto process_line = [&](std::string_view line, char delimiter)
+        {
+            if (!selection->consume(line))
+            {
+                std::cerr << line << delimiter;
+            }
+        };
+        for (;;)
+        {
+            char buffer[8192];
+            const auto n = read(reader.value, buffer, sizeof(buffer));
+            if (n < 0 && errno == EINTR)
+            {
+                continue;
+            }
+            if (n < 0)
+            {
+                throw std::system_error(errno, std::generic_category(), "Cannot read extraction timestamps");
+            }
+            if (n == 0)
+            {
+                break;
+            }
+            pending.append(buffer, static_cast<std::size_t>(n));
+            std::size_t start = 0;
+            for (;;)
+            {
+                const auto end = pending.find_first_of("\r\n", start);
+                if (end == std::string::npos)
+                {
+                    break;
+                }
+                process_line(std::string_view(pending).substr(start, end - start), pending[end]);
+                start = end + 1;
+            }
+            pending.erase(0, start);
+            if (pending.size() > 1024 * 1024)
+            {
+                throw std::runtime_error("Unexpectedly long extraction log line.");
             }
         }
-        previous = segment;
-        ++index;
+        if (!pending.empty())
+        {
+            process_line(pending, '\n');
+        }
     }
-    if (in.bad() || index != frame_count)
+    catch (...)
     {
-        throw std::runtime_error("Extraction segment metadata does not match the output frames.");
+        kill(pid, SIGKILL);
+        try
+        {
+            (void)wait_for_child(pid);
+        }
+        catch (...)
+        {
+        }
+        throw;
     }
-    in.close();
-    fs::remove(tags);
-    if (observed_segments < segment_count)
+    return wait_for_child(pid);
+}
+
+void save_selection_cuts(const fs::path& target, const SelectionCuts& selection,
+                         std::size_t frame_count)
+{
+    if (selection.ranges.size() > 1)
     {
-        std::cout << "Selected intervals without frames: " << segment_count - observed_segments << '\n';
+        if (selection.frame_count != frame_count)
+        {
+            throw std::runtime_error("Extraction timestamp count (" + std::to_string(selection.frame_count) +
+                ") does not match output frame count (" + std::to_string(frame_count) + ").");
+        }
+        if (selection.observed_segments < selection.ranges.size())
+        {
+            std::cout << "Selected intervals without frames: " <<
+                selection.ranges.size() - selection.observed_segments << '\n';
+        }
     }
+    // A single interval has no internal edit boundary.
     std::ofstream out(target / ".frame_cuts");
-    for (const auto cut : cuts)
+    for (const auto cut : selection.cuts)
     {
         out << cut << '\n';
     }
@@ -492,21 +631,8 @@ int VideoFrameExtractor::extract(const fs::path& input_video,
         "-threads", "2", "-start_number", "0", pattern.string()
     });
     auto argv = argv_for(args);
-    pid_t pid = 0;
-    const auto tags = target / ".selected_frame_segments.tmp";
-    SpawnActions actions;
-    if (!ranges.empty())
-    {
-        check_spawn(posix_spawn_file_actions_addopen(&actions.actions, STDOUT_FILENO,
-            tags.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600));
-    }
-    const int error = posix_spawnp(&pid, argv[0], ranges.empty() ? nullptr : &actions.actions,
-        nullptr, argv.data(), environ);
-    if (error != 0)
-    {
-        throw std::system_error(error, std::generic_category(), "Cannot start ffmpeg");
-    }
-    const int status = wait_for_child(pid);
+    SelectionCuts selection{ranges};
+    const int status = run_extraction(argv, ranges.size() > 1 ? &selection : nullptr);
     if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
     {
         std::size_t count = 0;
@@ -519,15 +645,11 @@ int VideoFrameExtractor::extract(const fs::path& input_video,
         }
         if (count == 0)
         {
-            if (!ranges.empty())
-            {
-                fs::remove(tags);
-            }
             throw std::runtime_error("FFmpeg produced no frames.");
         }
         if (!ranges.empty())
         {
-            save_selection_cuts(target, tags, count, ranges.size());
+            save_selection_cuts(target, selection, count);
         }
         if (rate)
         {
@@ -536,10 +658,6 @@ int VideoFrameExtractor::extract(const fs::path& input_video,
         std::cout << "Extracted " << count << " frames at "
                   << (rate ? rate->rate : "native (unknown FPS)") << " FPS into " << target << '\n';
         return 0;
-    }
-    if (!ranges.empty())
-    {
-        fs::remove(tags);
     }
     if (WIFEXITED(status))
     {
