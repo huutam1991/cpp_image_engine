@@ -92,8 +92,8 @@ Json job_json(const JobSnapshot& job, bool include_log)
 {
     const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
-    const auto remaining = job.state == "running" ? std::max<std::int64_t>(0,
-        (job.cooldown_deadline_ms - now_ms + 999) / 1000) : 0;
+    const auto deadline = job.state == "running" ? job.cooldown_deadline_ms : 0;
+    const auto remaining_ms = std::max<std::int64_t>(0, deadline - now_ms);
     Json result{
         {"id", job.id},
         {"stage", job.stage},
@@ -104,7 +104,10 @@ Json job_json(const JobSnapshot& job, bool include_log)
         {"state", job.state},
         {"progress_current", job.progress_current},
         {"progress_total", job.progress_total},
-        {"cooldown_remaining_seconds", remaining},
+        {"cooldown_remaining_seconds", (remaining_ms + 999) / 1000},
+        {"cooldown_remaining_ms", remaining_ms},
+        {"cooldown_deadline_ms", deadline},
+        {"cooldown_duration_seconds", job.cooldown_duration_seconds},
         {"exit_code", nullptr}
     };
 

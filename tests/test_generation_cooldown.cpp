@@ -106,8 +106,10 @@ fi
     const auto next = manager.submit(batch);
     const auto paused = until(manager, id, [](const auto& job) { return job.cooldown_deadline_ms > 0; });
     assert(paused.state == "running");
+    assert(paused.cooldown_duration_seconds == 2);
     assert(paused.log.find("settings=5,9,8,1,2") != std::string::npos);
     assert(manager.get(next)->state == "queued");
+    assert(manager.get(next)->cooldown_duration_seconds == 0);
     assert(until(manager, id, [](const auto& job) { return job.state == "completed"; }).cooldown_deadline_ms == 0);
     assert(until(manager, next, [](const auto& job) { return job.state == "completed"; }).log.find("settings=none,none,16,0,0") != std::string::npos);
     adaptive.output = "cancelled_output";

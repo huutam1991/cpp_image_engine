@@ -73,6 +73,7 @@ struct JobSnapshot
     std::size_t progress_current = 0;
     std::size_t progress_total = 0;
     std::int64_t cooldown_deadline_ms = 0;
+    std::size_t cooldown_duration_seconds = 0;
 };
 
 class PipelineManager

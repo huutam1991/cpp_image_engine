@@ -452,6 +452,7 @@ std::uint64_t PipelineManager::submit(const JobRequest& request)
     job->sampling_steps = SamplingSettings::validate(request.sampling_steps);
     request.cooldown.validate();
     job->cooldown = request.cooldown;
+    job->snapshot.cooldown_duration_seconds = request.cooldown.every_frames ? request.cooldown.seconds : 0;
     job->frame_range = request.batch_range;
     const bool generation_stage = request.stage == "batch" || request.stage == "propagate" ||
         request.stage == "adaptive" || request.stage == "segmentation" || request.stage == "geometry" ||
