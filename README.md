@@ -1,5 +1,7 @@
 # cpp_image_engine
 C++ engine for AI-powered image generation and temporally consistent video stylization
+<img width="1256" height="580" alt="image" src="https://github.com/user-attachments/assets/126d58cd-5809-4655-9080-fa5398de5ab9" />
+
 
 ## Dependency installation
 
