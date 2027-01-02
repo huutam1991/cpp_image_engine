@@ -5,6 +5,7 @@
 #include "FrameCorrectionEngine.hpp"
 #include "AdaptiveImageGenerator.hpp"
 #include "AdaptiveKeyframeEngine.hpp"
+#include "LocalRegionCorrectionEngine.hpp"
 
 #include <httplib.h>
 #include <nlohmann/json.hpp>
@@ -185,6 +186,24 @@ JobRequest parse_job(const std::string& text)
     job.max_repairs = static_cast<std::size_t>(read_number(body, "max_repairs", 24, 50000));
     job.max_flux_calls = static_cast<std::size_t>(read_number(body, "max_flux_calls", 0, 50));
 
+    job.donor = body.value("donor", std::string{});
+    job.region_threshold = body.value("region_threshold", 0.10);
+    if (body.contains("regions"))
+    {
+        const auto& regions = body.at("regions");
+        if (!regions.is_array() || regions.size() > 128)
+        {
+            throw std::invalid_argument("Expected up to 128 rectangles.");
+        }
+        for (const auto& region : regions)
+        {
+            job.regions.push_back({region.at("frame").get<std::string>(),
+                static_cast<int>(read_number(region, "x", 32769, 32768)),
+                static_cast<int>(read_number(region, "y", 32769, 32768)),
+                static_cast<int>(read_number(region, "width", 0, 32768)),
+                static_cast<int>(read_number(region, "height", 0, 32768))});
+        }
+    }
     return job;
 }
 
@@ -658,6 +677,53 @@ int HttpServer::run(int port, const fs::path& executable,
             report["row_total"] = rows.size();
             report["rows"] = std::move(items);
             send_json(res, report);
+        });
+
+    const auto local_report = [&](const httplib::Request& req, httplib::Response& res, const fs::path& path)
+    {
+        if (!fs::is_regular_file(path) || fs::is_symlink(fs::symlink_status(path)))
+        {
+            send_error(res, 404, "No local region report yet.");
+            return;
+        }
+        const auto offset = req.has_param("offset") ? parse_number(req.get_param_value("offset")) : 0;
+        const auto limit = req.has_param("limit") ? parse_number(req.get_param_value("limit")) : 100;
+        const auto filter = req.has_param("filter") ? req.get_param_value("filter") : "all";
+        if (!limit || limit > 200 || (filter != "all" && filter != "flagged"))
+        {
+            throw std::invalid_argument("Invalid local region report page.");
+        }
+        auto report = Json::parse(read_file(path, 64 * 1024 * 1024));
+        std::size_t count = 0;
+        Json page = Json::array();
+        for (const auto& row : report.at("rows"))
+        {
+            if (filter == "flagged" && (!row.contains("regions") || row.at("regions").empty()))
+            {
+                continue;
+            }
+            if (count >= offset && page.size() < limit)
+            {
+                page.push_back(row);
+            }
+            ++count;
+        }
+        report["row_total"] = count;
+        report["rows"] = std::move(page);
+        send_json(res, report);
+    };
+    server.Get(R"(/api/local-regions/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+))",
+        [&](const httplib::Request& req, httplib::Response& res)
+        {
+            const auto input = pipeline.workspace_path("input_image", req.matches[1].str());
+            const auto baseline = pipeline.workspace_path("output_image", req.matches[2].str());
+            local_report(req, res, LocalRegionCorrectionEngine::scan_report_path(input, baseline));
+        });
+    server.Get(R"(/api/local-correction/([A-Za-z0-9_.-]+))",
+        [&](const httplib::Request& req, httplib::Response& res)
+        {
+            const auto output = pipeline.workspace_path("output_image", req.matches[1].str());
+            local_report(req, res, LocalRegionCorrectionEngine::correction_report_path(output));
         });
 
     server.Get("/", [&](const httplib::Request&, httplib::Response& res)

@@ -7,11 +7,13 @@ import ConsistencyPanel from './components/ConsistencyPanel.vue'
 import CorrectionPanel from './components/CorrectionPanel.vue'
 import PropagationPanel from './components/PropagationPanel.vue'
 import AdaptiveKeyframePanel from './components/AdaptiveKeyframePanel.vue'
+import LocalRegionCorrectionPanel from './components/LocalRegionCorrectionPanel.vue'
 import { api } from './api.js'
 import { activeState } from './workflow.js'
 
 const view = ref('pipeline')
 const viewInfo = {
+    local: { breadcrumb: 'Local correction', title: 'Local Region Correction', description: 'Find suspicious regions, approve local repairs and compare before / after.' },
     adaptive: { breadcrumb: 'Adaptive keyframes', title: 'Adaptive Keyframe Generation', description: 'Refresh anchors when motion becomes unreliable, with a strict FLUX budget.' },
     propagation: { breadcrumb: 'Propagation', title: 'Keyframe propagation', description: 'Keep one illustrated scene anchor and transfer motion from the original video.' },
     pipeline: { breadcrumb: 'Pipeline', title: 'Video to animation', description: 'Manage video processing and image generation.' },
@@ -219,6 +221,7 @@ onUnmounted(() =>
                 <button :class="{ current: view === 'correction' }" @click="view = 'correction'"><span class="nav-icon" aria-hidden="true">✦</span> Frame correction</button>
                 <button :class="{ current: view === 'propagation' }" @click="view = 'propagation'"><span class="nav-icon" aria-hidden="true">⇢</span> Keyframe propagation</button>
                 <button :class="{ current: view === 'adaptive' }" @click="view = 'adaptive'"><span class="nav-icon" aria-hidden="true">◇</span> Adaptive keyframes</button>
+                <button :class="{ current: view === 'local' }" @click="view = 'local'"><span class="nav-icon" aria-hidden="true">⌖</span> Local region correction</button>
             </nav>
             <div class="sidebar-bottom">
                 <span class="small muted">Workspace</span>
@@ -266,6 +269,9 @@ onUnmounted(() =>
                     :submitting="submitting" :cancelling="cancelling" :jobs="jobs" :detail="detail"
                     @submit="submit" @select="selectJob" @cancel="cancel" @inspect="openConsistency" />
                 <AdaptiveKeyframePanel v-if="view === 'adaptive'" :workspace="workspace" :connected="connected"
+                    :submitting="submitting" :cancelling="cancelling" :jobs="jobs" :detail="detail"
+                    @submit="submit" @select="selectJob" @cancel="cancel" @inspect="openConsistency" />
+                <LocalRegionCorrectionPanel v-if="view === 'local'" :workspace="workspace" :connected="connected"
                     :submitting="submitting" :cancelling="cancelling" :jobs="jobs" :detail="detail"
                     @submit="submit" @select="selectJob" @cancel="cancel" @inspect="openConsistency" />
                 <CorrectionPanel v-if="view === 'correction'" :workspace="workspace" :connected="connected"

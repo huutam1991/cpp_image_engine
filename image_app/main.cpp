@@ -7,6 +7,7 @@
 #include "HttpServer.hpp"
 #include "TemporalConsistencyEngine.hpp"
 #include "FrameCorrectionEngine.hpp"
+#include "LocalRegionCorrectionEngine.hpp"
 
 #include <charconv>
 #include <cstddef>
@@ -189,6 +190,45 @@ int main(int argc, char** argv) try
             argc > 9 ? parse_count(argv[9]) : 8,
             argc > 10 ? argv[10] : "",
             argc > 11 ? argv[11] : "raft", settings);
+    }
+
+    if (argc >= 2 && std::string(argv[1]) == "local_scan")
+    {
+        if (argc != 7)
+        {
+            std::cerr << "Usage: " << argv[0]
+                << " local_scan INPUT BASELINE MAX_FRAMES ANALYSIS_EDGE THRESHOLD\n";
+            return 1;
+        }
+        return LocalRegionCorrectionEngine::scan(argv[2], argv[3], parse_count(argv[4]),
+            std::stoi(argv[5]), std::stod(argv[6]));
+    }
+
+    if (argc >= 2 && std::string(argv[1]) == "local_repair")
+    {
+        if (argc < 14 || (argc - 9) % 5 != 0 || (argc - 9) / 5 > 128)
+        {
+            std::cerr << "Usage: " << argv[0]
+                << " local_repair INPUT BASELINE DONOR_OR_DASH OUTPUT ANALYSIS_EDGE FLUX_BUDGET PROMPT FRAME X Y WIDTH HEIGHT [...]\n";
+            return 1;
+        }
+        const auto coordinate = [](const char* value)
+        {
+            const auto n = parse_count(value);
+            if (n > 32768)
+            {
+                throw std::invalid_argument("Region coordinate out of range.");
+            }
+            return static_cast<int>(n);
+        };
+        std::vector<LocalRegionSelection> regions;
+        for (int i = 9; i < argc; i += 5)
+        {
+            regions.push_back({argv[i], coordinate(argv[i + 1]), coordinate(argv[i + 2]),
+                coordinate(argv[i + 3]), coordinate(argv[i + 4])});
+        }
+        return LocalRegionCorrectionEngine::repair(argv[2], argv[3], argv[4], argv[5], regions,
+            std::stoi(argv[6]), parse_count(argv[7]), argv[8]);
     }
 
     if (argc >= 2 && std::string(argv[1]) == "correction")

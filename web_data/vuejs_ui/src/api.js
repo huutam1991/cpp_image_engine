@@ -63,6 +63,10 @@ export const api = {
         request('/corrections/' + name(output) + '?offset=' + offset + '&limit=' + limit, 'GET', undefined, signal),
     consistencyPreview: (input, output, run, filename) =>
         '/api/consistency/' + name(input) + '/' + name(output) + '/preview/' + name(run) + '/' + name(filename),
+    localRegions: (input, baseline, offset = 0, limit = 50, filter = 'flagged', signal) =>
+        request('/local-regions/' + name(input) + '/' + name(baseline) + '?offset=' + offset + '&limit=' + limit + '&filter=' + name(filter), 'GET', undefined, signal),
+    localCorrection: (output, signal) =>
+        request('/local-correction/' + name(output) + '?offset=0&limit=200', 'GET', undefined, signal),
     scenes: (project) => request('/scenes/' + name(project)),
     frames: (kind, project, offset = 0, limit = 12, signal) =>
         request('/frames/' + kind + '/' + name(project) + '?offset=' + offset + '&limit=' + limit, 'GET', undefined, signal),

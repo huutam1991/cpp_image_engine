@@ -1,5 +1,7 @@
 #pragma once
 
+#include "LocalRegionCorrectionEngine.hpp"
+
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -21,6 +23,9 @@ struct JobRequest
     std::string output;
     std::string prompt;
     std::string baseline;
+    std::string donor;
+    std::vector<LocalRegionSelection> regions;
+    double region_threshold = 0.10;
     std::string selected_frame = "all";
     std::size_t max_repairs = 24;
     std::size_t max_flux_calls = 0;

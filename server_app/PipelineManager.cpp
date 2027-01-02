@@ -303,6 +303,56 @@ std::vector<std::string> PipelineManager::make_command(const JobRequest& r) cons
                 r.preserve_background ? "1" : "0"});
         }
     }
+    else if (r.stage == "local_scan" || r.stage == "local_repair")
+    {
+        if (r.analysis_edge < 160 || r.analysis_edge > 1280 || r.max_frames > 50000 ||
+            !std::isfinite(r.region_threshold) || r.region_threshold < 0.03 || r.region_threshold > 0.5 ||
+            r.max_flux_calls > 50 || r.prompt.size() > 16000 || r.prompt.find('\0') != std::string::npos)
+        {
+            throw std::invalid_argument("Invalid local region settings.");
+        }
+        const auto input = workspace_path("input_image", r.project);
+        const auto output = workspace_path("output_image", r.output);
+        if (!fs::is_directory(input))
+        {
+            throw std::invalid_argument("Original project does not exist.");
+        }
+        if (r.stage == "local_scan")
+        {
+            if (!fs::is_directory(output))
+            {
+                throw std::invalid_argument("Generated project does not exist.");
+            }
+            args.insert(args.end(), {"local_scan", input.string(), output.string(),
+                std::to_string(r.max_frames), std::to_string(r.analysis_edge),
+                std::to_string(r.region_threshold)});
+        }
+        else
+        {
+            const auto baseline = workspace_path("output_image", r.baseline);
+            const auto donor = r.donor.empty() ? fs::path("-") : workspace_path("output_image", r.donor);
+            if (!fs::is_directory(baseline) || fs::exists(output) ||
+                (!r.donor.empty() && (!fs::is_directory(donor) || donor == baseline)) ||
+                r.regions.empty() || r.regions.size() > 128)
+            {
+                throw std::invalid_argument("Choose a baseline, optional different donor, regions and a NEW preview project.");
+            }
+            args.insert(args.end(), {"local_repair", input.string(), baseline.string(), donor.string(),
+                output.string(), std::to_string(r.analysis_edge), std::to_string(r.max_flux_calls), r.prompt});
+            static const std::regex frame_pattern(R"(frame_[0-9]{8}\.png)");
+            for (const auto& region : r.regions)
+            {
+                if (!std::regex_match(region.frame, frame_pattern) || region.x < 0 || region.y < 0 ||
+                    region.x > 32768 || region.y > 32768 ||
+                    region.width < 4 || region.height < 4 || region.width > 32768 || region.height > 32768)
+                {
+                    throw std::invalid_argument("Invalid approved rectangle.");
+                }
+                args.insert(args.end(), {region.frame, std::to_string(region.x), std::to_string(region.y),
+                    std::to_string(region.width), std::to_string(region.height)});
+            }
+        }
+    }
     else if (r.stage == "correction")
     {
         static const std::regex frame_pattern(R"(frame_[0-9]{8}\.png)");
@@ -333,7 +383,7 @@ std::vector<std::string> PipelineManager::make_command(const JobRequest& r) cons
     }
     else
     {
-        throw std::invalid_argument("Unknown stage. Use download, extract, scene, batch, consistency or correction.");
+        throw std::invalid_argument("Unknown pipeline stage.");
     }
 
     return args;
@@ -488,7 +538,11 @@ void PipelineManager::append_log(const std::shared_ptr<Job>& job, const std::str
     static const std::regex consistency_progress(R"(Analyzed ([0-9]+)/([0-9]+) pairs)");
     static const std::regex correction_progress(R"(Corrected ([0-9]+)/([0-9]+) targets)");
     static const std::regex propagation_progress(R"(Propagated ([0-9]+)/([0-9]+) frames)");
-    const auto* pattern = (info.stage == "propagate" || info.stage == "adaptive") ? &propagation_progress :
+    static const std::regex local_scan_progress(R"(Local scan ([0-9]+)/([0-9]+) frames)");
+    static const std::regex local_repair_progress(R"(Local repair ([0-9]+)/([0-9]+) frames)");
+    const auto* pattern = info.stage == "local_scan" ? &local_scan_progress :
+                          info.stage == "local_repair" ? &local_repair_progress :
+                          (info.stage == "propagate" || info.stage == "adaptive") ? &propagation_progress :
                           info.stage == "scene" ? &scene_progress :
                           info.stage == "batch" ? &batch_progress :
                           info.stage == "consistency" ? &consistency_progress :
