@@ -335,7 +335,7 @@ onUnmounted(() =>
             <section class="panel">
                 <div class="panel-heading"><div><h2>Worker progress</h2><p>{{ segmentation ? 'Segmentation → layered motion → consistency check' : adaptive ? 'Adaptive generation → consistency check' : 'Propagation → consistency check' }}</p></div><span v-if="latestJob" class="muted small">{{ latestJob.state }}</span></div>
                 <div class="prop-body">
-                    <div class="progress-heading"><strong>{{ busy ? latestJob.state : (latestJob?.state || report?.phase || 'Ready') }}</strong><span>{{ busy ? latestJob.progress_current : (report?.processed_frames ?? latestJob?.progress_current ?? 0) }}/{{ busy ? latestJob.progress_total : (report?.total_frames ?? latestJob?.progress_total ?? 0) }} frames</span></div>
+                    <div class="progress-heading"><strong>{{ busy ? latestJob.state : (latestJob?.state || report?.phase || 'Ready') }}</strong><span>{{ latestJob?.progress_current ?? report?.processed_frames ?? 0 }}/{{ latestJob?.progress_total ?? report?.total_frames ?? 0 }} frames</span></div>
                     <div class="progress-track"><div :style="{ width: (percentage ?? (report?.complete ? 100 : 0)) + '%' }"></div></div>
                     <div v-if="report?.phase === 'checking'" class="small muted">All frames saved. Running temporal consistency analysis.</div>
                     <CooldownStatus :job="latestJob" />
@@ -351,32 +351,34 @@ onUnmounted(() =>
 
         <section v-if="report" class="panel">
             <div class="panel-heading">
-                <div><h2>{{ report.output_project }}</h2><p>{{ report.width || '—' }} × {{ report.height || '—' }} · {{ modeName(report.motion_mode) }} · Coverage is a motion-confidence heuristic, not visual accuracy.</p></div>
+                <div><h2>{{ report.output_project }}</h2><p>{{ report.width || '—' }} × {{ report.height || '—' }} · Last motion settings: {{ modeName(report.motion_mode) }} · Coverage is a motion-confidence heuristic, not visual accuracy.</p></div>
                 <button class="secondary small-button" @click="load">Refresh</button>
             </div>
             <div class="prop-body">
-                <p v-if="report.first_frame != null" class="small muted">Latest report · frames {{ report.first_frame }}–{{ report.last_frame }}<template v-if="report.row_total > report.latest_row_total"> · {{ report.row_total }} total reported project frames (including earlier ranges)</template></p>
+                <p class="small muted">Project report · {{ report.row_total }} frames<template v-if="report.source_frames"> / {{ report.source_frames }} source frames</template><template v-if="report.first_frame != null"> · Frame indices {{ report.first_frame }}–{{ report.last_frame }}</template></p>
                 <div class="prop-metrics">
-                    <div class="stat"><span>New FLUX calls</span><strong>{{ report.flux_calls }}</strong></div>
+                    <div class="stat"><span>FLUX-generated anchors</span><strong>{{ report.flux_calls }}</strong></div>
                     <div class="stat"><span>Reused anchors</span><strong>{{ report.reused_keyframes }}</strong></div>
                     <div class="stat"><span>Propagated frames</span><strong>{{ report.propagated_frames }}</strong></div>
                     <div class="stat"><span>Review required</span><strong>{{ report.review }}</strong></div>
-                    <div class="stat"><span>RAFT flow pairs</span><strong>{{ report.raft_pair_calls ?? 0 }}</strong></div>
+                    <div class="stat"><span>RAFT flow pairs</span><strong>{{ report.raft_pair_calls ?? '—' }}</strong></div>
                     <div v-if="adaptive" class="stat"><span>Adaptive FLUX anchors</span><strong>{{ report.adaptive_keyframes ?? 0 }}</strong></div>
                     <div v-else class="stat"><span>EbSynth repaired frames</span><strong>{{ report.ebsynth_calls ?? 0 }}</strong></div>
-                    <div class="stat"><span>Generation time</span><strong>{{ Number.isFinite(report.generation_seconds) ? report.generation_seconds.toFixed(1) + ' s' : '—' }}</strong></div>
+                    <div class="stat"><span>Frame processing time</span><strong>{{ Number.isFinite(report.generation_seconds) ? report.generation_seconds.toFixed(1) + ' s' : '—' }}</strong></div>
                     <div v-if="adaptive" class="stat"><span>Budget-limited frames</span><strong>{{ report.budget_limited_frames ?? 0 }}</strong></div>
                     <div v-else class="stat"><span>EbSynth time</span><strong>{{ Number.isFinite(report.ebsynth_seconds) ? report.ebsynth_seconds.toFixed(1) + ' s' : '—' }}</strong></div>
                     <template v-if="segmentation">
-                        <div class="stat"><span>CPU mask calls</span><strong>{{ report.segmentation_calls ?? 0 }}</strong></div>
+                        <div class="stat"><span>CPU mask calls</span><strong>{{ report.segmentation_calls ?? '—' }}</strong></div>
                         <div class="stat"><span>Reused refreshes</span><strong>{{ report.reused_refreshes ?? 0 }}</strong></div>
                         <div class="stat"><span>Mask inference time</span><strong>{{ Number.isFinite(report.segmentation_seconds) ? report.segmentation_seconds.toFixed(1) + ' s' : '—' }}</strong></div>
                     </template>
                 </div>
-                <p v-if="adaptive" class="small">FLUX budget: {{ report.flux_calls }} / {{ report.unlimited_flux_calls ? 'Unlimited' : report.max_flux_calls }} · Reserved scene calls: {{ report.reserved_scene_calls ?? 0 }} · Deferred by min gap: {{ report.deferred_frames ?? 0 }}</p>
+                <p v-if="adaptive && busy && report.active_budget" class="small">Current job FLUX budget: {{ report.active_budget.used }} / {{ report.active_budget.unlimited ? 'Unlimited' : report.active_budget.limit }} · Reserved scene calls: {{ report.active_budget.reserved }}</p>
+                <p v-if="adaptive" class="small muted">Project frames deferred by min gap: {{ report.deferred_frames ?? 0 }}</p>
+                <p v-if="report.frame_metrics_complete === false" class="small muted">Some older frames have no per-frame timing or inference counters. Unavailable totals are shown as —.</p>
                 <p v-if="adaptive && report.anchor_frames?.length" class="small muted">Anchor frames: {{ report.anchor_frames.slice(0, 40).join(', ') }}{{ report.anchor_frames.length > 40 ? '…' : '' }}</p>
-                <p v-if="adaptive && report.budget_limited_frames" class="small error-box">Some frames needed a new anchor but the remaining budget was reserved or exhausted.</p>
-                <p v-if="report.complete" class="small muted">This run avoided {{ report.processed_frames - report.flux_calls }} new FLUX calls versus generating every frame. Reused anchors were generated previously.</p>
+                <p v-if="adaptive && report.budget_limited_frames" class="small error-box">Some project frames needed a new anchor but the budget was reserved or exhausted when they were generated.</p>
+                <p v-if="report.complete" class="small muted">{{ report.processed_frames - report.flux_calls }} current project frames were reused or propagated without a new FLUX call.</p>
                 <p v-if="report.consistency" class="small">Temporal recheck: {{ report.consistency.mean_score?.toFixed(1) ?? '—' }}/100 · {{ report.consistency.pass }} pass · {{ report.consistency.review }} review · {{ report.consistency.uncertain }} uncertain</p>
                 <label class="small">Compare against
                     <select v-model="compareProject">

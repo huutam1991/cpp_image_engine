@@ -61,7 +61,23 @@ that range, leaving all other PNGs unchanged (including after cancellation).
 The same generation feature, source project and existing long edge are required;
 the source/donor folder cannot be the output. Every selected range still begins
 with an anchor, so continuity at the join should be visually reviewed.
-Latest-run counters describe the current range; the report table retains valid
-rows outside that range, and consistency is recomputed across the entire
-matched project. If interrupted, selected frames without current report rows
-may still be present, but old consistency results are invalidated.
+Each output has a single report.json: rows are keyed by frame index, sorted,
+and overwritten only after a replacement frame is saved. All project counters
+are derived from the current rows, not added across repeated generations.
+The live job progress and FLUX budget still apply only to that job. Frame
+processing time sums the work on the current frames, excluding cooldown
+breaks, recheck, and work discarded by overwrites. Consistency is recomputed
+across the entire matched project; previous consistency results are invalidated
+when generation begins. The report is checkpointed after each completed frame.
+Legacy split reports are merged on read and rewritten automatically on the
+next generation. Exact per-frame timing and inference counts that were never
+recorded are reported as unavailable, not estimated.
+
+Report merge regression (requires only the existing installed JSON header, no
+GPU or OpenCV):
+
+```bash
+g++ -std=c++23 -O2 -Icore -Ithird_party/install/include \
+    tests/test_propagation_report.cpp -o /tmp/test_propagation_report
+/tmp/test_propagation_report
+```

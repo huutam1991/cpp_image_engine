@@ -112,22 +112,30 @@ with tempfile.TemporaryDirectory(prefix="propagation_test_") as directory:
                              ([str(binary), "adaptive", str(source), str(baseline), str(output),
                                "24", "320", "320", "0.93", "0", "", "farneback"], "adaptive")):
         target = root / f"continue_{feature}"
-        run_range(command, target, 0, 5, feature)
-        earlier = snapshot(target)
-        report = run_range(command, target, 6, 15, feature)
-        assert report["processed_frames"] == 10 and report["complete"]
-        assert [r["frame"] for r in report["retained_rows"]] == list(range(6))
-        assert all(snapshot(target)[p] == digest for p, digest in earlier.items())
-        assert report["consistency"]["matched_frames"] == 16
+        # Six launches into one folder, including a true source scene cut.
+        for first, last in ((0, 2), (3, 5), (6, 8), (9, 11), (12, 13), (14, 15)):
+            earlier = snapshot(target)
+            report = run_range(command, target, first, last, feature)
+            assert report["processed_frames"] == last + 1 and report["complete"]
+            assert report["total_frames"] == last + 1
+            assert [r["frame"] for r in report["rows"]] == list(range(last + 1))
+            assert "retained_rows" not in report
+            assert all(snapshot(target)[p] == digest for p, digest in earlier.items())
+            assert report["consistency"]["matched_frames"] == last + 1
+        assert report["reused_keyframes"] == 6
+        assert report["propagated_frames"] == 10
         before_repair = snapshot(target)
-        report = run_range(command, target, 3, 8, feature)
-        assert [r["frame"] for r in report["rows"]] == list(range(3, 9))
-        assert [r["frame"] for r in report["retained_rows"]] == [0,1,2,9,10,11,12,13,14,15]
+        old_rows = {r["frame"]: r for r in report["rows"]}
+        report = run_range(command, target, 4, 10, feature)
+        assert [r["frame"] for r in report["rows"]] == list(range(16))
+        assert report["processed_frames"] == 16 and "retained_rows" not in report
+        assert report["reused_keyframes"] == 5 and report["propagated_frames"] == 11
+        assert all(r == old_rows[r["frame"]] for r in report["rows"] if not 4 <= r["frame"] <= 10)
         assert report["consistency"]["matched_frames"] == 16
-        assert decode(target / filename(3)) == decode(baseline / filename(3))
-        assert snapshot(target)[str(target / filename(3))] != before_repair[str(target / filename(3))]
+        assert decode(target / filename(4)) == decode(baseline / filename(4))
+        assert snapshot(target)[str(target / filename(4))] != before_repair[str(target / filename(4))]
         assert all(snapshot(target)[p] == digest for p, digest in before_repair.items()
-                   if not 3 <= int(Path(p).stem[6:]) <= 8)
+                   if not 4 <= int(Path(p).stem[6:]) <= 10)
         assert sorted(p.name for p in target.glob("frame_*.png")) == [filename(i) for i in range(16)]
         assert snapshot(source, baseline) == before
         wrong_size = command.copy()

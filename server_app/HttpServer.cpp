@@ -6,6 +6,7 @@
 #include "TemporalConsistencyEngine.hpp"
 #include "FrameCorrectionEngine.hpp"
 #include "AdaptiveImageGenerator.hpp"
+#include "PropagationReport.hpp"
 #include "AdaptiveKeyframeEngine.hpp"
 #include "AdaptiveKeyframeDefaults.hpp"
 #include "ForegroundBackgroundEngine.hpp"
@@ -751,22 +752,15 @@ int HttpServer::run(int port, const fs::path& executable,
             }
 
             auto report = Json::parse(read_file(path, 64 * 1024 * 1024));
-            auto rows = std::move(report.at("rows"));
-            // Latest-run counters remain independent of the whole project's
-            // row inventory when an output is generated in multiple ranges.
-            if (report.contains("retained_rows"))
+            // Legacy reports are normalized for display even before the next
+            // generation rewrites them. Geometry has its own report schema.
+            if (req.matches[1].str() != "geometry" && !report.contains("project_report_version"))
             {
-                report["latest_row_total"] = rows.size();
-                for (auto& row : report["retained_rows"])
-                {
-                    rows.push_back(std::move(row));
-                }
-                report.erase("retained_rows");
-                std::sort(rows.begin(), rows.end(), [](const Json& a, const Json& b)
-                {
-                    return a.at("frame").get<std::size_t>() < b.at("frame").get<std::size_t>();
-                });
+                const auto rows = PropagationReport::read_rows(report,
+                    [](std::size_t, const Json&) { return true; });
+                report = PropagationReport::snapshot(report, rows);
             }
+            auto rows = std::move(report.at("rows"));
             const auto first = std::min<std::uint64_t>(offset, rows.size());
             const auto end = std::min<std::uint64_t>(rows.size(), first + limit);
             Json items = Json::array();

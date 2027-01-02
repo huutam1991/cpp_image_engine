@@ -8,6 +8,7 @@
 #include "GenerationWorkSettings.hpp"
 #include "BatchOutputPolicy.hpp"
 #include "PropagationOutputPolicy.hpp"
+#include "PropagationReport.hpp"
 #include "SceneDetector.hpp"
 #include "TemporalConsistencyEngine.hpp"
 #include "EbSynthEngine.hpp"
@@ -23,7 +24,6 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
-#include <map>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
@@ -265,9 +265,10 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                 ". Match its resolution or choose a new folder.");
         }
     }
-    // A project may have been generated in several ranges. Keep valid rows for
-    // untouched frames, without carrying stale rows from the range being redrawn.
-    Json retained_rows = Json::array();
+    // One inventory of the current output frames. Keep existing rows until a
+    // replacement frame has actually been saved; failed or cancelled work must
+    // not discard the rest of the previous project report.
+    PropagationReport::Rows rows;
     if (regular(path))
     {
         std::ifstream previous(path);
@@ -277,25 +278,11 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
         {
             throw std::invalid_argument("Existing output belongs to another source project or frame inventory.");
         }
-        std::map<std::size_t, Json> retained;
-        const auto keep = [&](const Json& rows)
+        rows = PropagationReport::read_rows(prior, [&](std::size_t index, const Json& row)
         {
-            for (const auto& row : rows)
-            {
-                const auto index = row.at("frame").get<std::size_t>();
-                if (index < frames.size() && (index < range.first || index > range.last) &&
-                    row.at("name") == frames[index].filename().string() && regular(output / frames[index].filename()))
-                {
-                    retained[index] = row;
-                }
-            }
-        };
-        keep(prior.value("retained_rows", Json::array()));
-        keep(prior.at("rows"));
-        for (auto& [index, row] : retained)
-        {
-            retained_rows.push_back(std::move(row));
-        }
+            return index < frames.size() && row.at("name") == frames[index].filename().string() &&
+                regular(output / frames[index].filename());
+        });
     }
     for (std::size_t i = range.first; i <= range.last; ++i)
     {
@@ -354,7 +341,7 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
         {"output_project", target.filename().string()},
         {"total_frames", count}, {"processed_frames", 0},
         {"first_frame", range.first}, {"last_frame", range.last},
-        {"source_frames", frames.size()}, {"retained_rows", std::move(retained_rows)},
+        {"source_frames", frames.size()},
         {"flux_calls", 0}, {"reused_keyframes", 0}, {"new_keyframes", 0},
         {"propagated_frames", 0}, {"review", 0},
         {"min_coverage", min_coverage}, {"analysis_edge", analysis_edge},
@@ -363,7 +350,7 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
         {"motion_mode", motion_mode}, {"raft_device", learned ? Json(RaftWorker::device()) : Json(nullptr)},
         {"raft_pair_calls", 0}, {"ebsynth_calls", 0}, {"ebsynth_seconds", 0.0},
         {"generation_seconds", 0.0},
-        {"phase", "propagating"}, {"complete", false}, {"rows", Json::array()}
+        {"phase", "propagating"}, {"complete", false}
     };
     if (adaptive)
     {
@@ -400,14 +387,19 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
         std::cout << "Continuing output " << output << "; replacing only frames "
                   << range.first << "-" << range.last << ". Other frames remain unchanged.\n";
     }
-    write_report(path, report);
+    // Runtime budget and project-wide statistics are deliberately separate in
+    // memory, but report.json always contains one merged frame list.
+    const auto save_report = [&]
+    {
+        write_report(path, PropagationReport::snapshot(report, rows));
+    };
+    save_report();
     std::cout << "Propagated 0/" << count << " frames; " << needed
               << " new scene anchors required.\n";
 
     try
     {
         using Clock = std::chrono::steady_clock;
-        const auto started = Clock::now();
         RaftWorker raft;
         std::unique_ptr<ForegroundBackgroundEngine> layer_engine;
         MotionLayerFrame anchor_layer, previous_layer;
@@ -458,7 +450,7 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
             raft.stop();
             const auto candidate = work / "keyframe.png";
             update_count(report, "flux_calls");
-            write_report(path, report);
+            save_report();
             BatchOutputPolicy::replace_frame(candidate, [&](const fs::path& temporary)
             {
                 if (BatchImageGenerator::generate_single(frames[index], temporary,
@@ -473,6 +465,11 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
         };
         for (std::size_t i = range.first; i <= range.last; ++i)
         {
+            const auto frame_started = Clock::now();
+            const auto raft_before = report.at("raft_pair_calls").get<std::size_t>();
+            const auto synth_before = report.at("ebsynth_seconds").get<double>();
+            const auto mask_calls_before = report.value("segmentation_calls", std::size_t{0});
+            const auto mask_seconds_before = report.value("segmentation_seconds", 0.0);
             while (i > scenes.at(scene_id).last_frame)
             {
                 ++scene_id;
@@ -715,7 +712,7 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                 update_count(report, "review");
             }
             save_png(destination, result.image);
-            report["rows"].push_back({
+            Json row{
                 {"frame", i}, {"name", frames[i].filename().string()}, {"scene", scene_id},
                 {"anchor_frame", anchor_index}, {"method", method},
                 {"coverage", result.coverage}, {"anchor_coverage", result.anchor_coverage},
@@ -724,11 +721,14 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                 {"camera_dy", result.camera_supported ? Json(result.camera_dy) : Json(nullptr)},
                 {"ebsynth_applied", result.ebsynth_applied},
                 {"synthesis_fraction", result.synthesis_fraction},
-                {"status", review ? "review" : "pass"}
-            });
+                {"status", review ? "review" : "pass"},
+                {"motion_mode", motion_mode}, {"analysis_edge", analysis_edge},
+                {"new_anchor_sampling_steps", sampling_steps},
+                {"raft_pair_calls", report.at("raft_pair_calls").get<std::size_t>() - raft_before},
+                {"ebsynth_seconds", report.at("ebsynth_seconds").get<double>() - synth_before}
+            };
             if (adaptive)
             {
-                auto& row = report["rows"].back();
                 row["anchor_age"] = i - anchor_index;
                 row["age_before"] = age_before;
                 row["trigger"] = decision.reason;
@@ -742,22 +742,23 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
             }
             if (layer_engine)
             {
-                auto& row = report["rows"].back();
                 row["foreground_fraction"] = ForegroundBackgroundEngine::fraction(current_layer.foreground);
                 row["protected_fraction"] = ForegroundBackgroundEngine::fraction(current_layer.guard);
                 row["layer_conflict"] = result.layer_conflict;
                 row["mask_preview"] = true;
+                row["segmentation_calls"] = report.at("segmentation_calls").get<std::size_t>() - mask_calls_before;
+                row["segmentation_seconds"] = report.at("segmentation_seconds").get<double>() - mask_seconds_before;
             }
+            row["generation_seconds"] = std::chrono::duration<double>(Clock::now() - frame_started).count();
+            rows.insert_or_assign(i, std::move(row));
             const auto processed = i - range.first + 1;
             report["processed_frames"] = processed;
-            report["generation_seconds"] = std::chrono::duration<double>(Clock::now() - started).count();
             previous_source = current;
             previous_cartoon = result.image;
             previous_mask = result.confidence;
-            if (processed <= 24 || processed % 10 == 0 || processed == count || refreshed || cooldown.due(processed, processed < count))
-            {
-                write_report(path, report);
-            }
+            // Persist the replacement together with its row before the next
+            // frame or cooldown starts, including during a partial run.
+            save_report();
             std::cout << "Propagated " << processed << "/" << count << " frames | "
                       << method << " | coverage " << result.coverage * 100.0 << "%\n";
             cooldown.after_frame(processed, processed < count, [&]
@@ -776,7 +777,7 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
             layer_engine->stop();
         }
         report["phase"] = "checking";
-        write_report(path, report);
+        save_report();
         if (TemporalConsistencyEngine::run(input, output, 0, analysis_edge, 80.0, false) != 0)
         {
             throw std::runtime_error("Consistency check failed.");
@@ -792,13 +793,13 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
         };
         report["complete"] = true;
         report["phase"] = "completed";
-        write_report(path, report);
+        save_report();
     }
     catch (const std::exception& error)
     {
         report["phase"] = "failed";
         report["error"] = error.what();
-        write_report(path, report);
+        save_report();
         throw;
     }
     return 0;
