@@ -1,33 +1,13 @@
 # RAFT + EbSynth — cpp_image_engine
 
-This update replaces complete source files, not a Python source patcher. It builds on the existing Keyframe Propagation update (including its dashboard, API and consistency evaluator). Save your current changes in Git before overwriting files. The newly added C++ files are discovered by the existing CMake glob.
+RAFT + EbSynth extends the existing Keyframe Propagation feature. All dependency installation is handled by the project-wide installer.
 
 ## Install
 
-Stop the running server. From the project root, check your backend variant:
+From the project root:
 
 ```bash
-grep -n 'r.stage == "stabilize"' server_app/PipelineManager.cpp
-```
-
-If this produces **no output**, extract the main files:
-
-```bash
-unzip -o raft_ebsynth_update.zip -x 'compat_stabilization/*'
-```
-
-If you have the earlier MotionStabilizationEngine API with the `stabilize` stage, use the alternative complete backend files instead, so its correction and stabilization endpoints remain available:
-
-```bash
-unzip -o raft_ebsynth_update.zip -x 'server_app/*' 'image_app/*'
-cp compat_stabilization/server_app/* server_app/
-cp compat_stabilization/image_app/main.cpp image_app/
-```
-
-Both variants use the same new core files and Vue panel.
-
-```bash
-bash install_motion_library.sh
+bash install_library.sh
 ./build_bash.sh
 (cd web_data/vuejs_ui && npm run build)
 ./run_bash.sh serve
@@ -35,9 +15,9 @@ bash install_motion_library.sh
 
 Reload the dashboard (Ctrl+F5). Open **Keyframe propagation**, then choose Motion engine.
 
-The installer checks existing packages, builds upstream open-source EbSynth for CPU and installs official Torchvision RAFT-Small weights in an isolated Python virtual environment. No paid AI API is used. Python is only used for flow inference; server, orchestration, validation, warping, masks, and compositing remain C++. The first install needs network access and several GB of free storage. It does not reinstall FLUX. If venv is unavailable, install the corresponding python3-venv package or specify a Python 3.8–3.12 interpreter with MOTION_PYTHON_BIN. The CUDA wheel uses CUDA 12.4 runtime (the existing driver is new enough). Dependencies stay in third_party/motion. Upstream EbSynth is built from the fetched git revision, printed by the installer; review its upstream notices before commercial use.
+The installer checks existing packages, builds upstream open-source EbSynth for CPU and installs official Torchvision RAFT-Small weights in an isolated Python virtual environment. No paid AI API is used. Python is only used for flow inference; server, orchestration, validation, warping, masks, and compositing remain C++. The first install needs network access and several GB of free storage. It does not reinstall FLUX. The installer creates the separate Python environment only when needed. For a non-system interpreter, specify a Python 3.8–3.12 installation with venv using MOTION_PYTHON_BIN. The CUDA wheel uses CUDA 12.4 runtime (the existing driver is new enough). Dependencies stay in third_party/motion. Upstream EbSynth is built from the fetched git revision, printed by the installer; review its upstream notices before commercial use.
 
-If CUDA memory is insufficient, use a smaller analysis edge (512 or 480), or start with `IMAGE_ENGINE_RAFT_DEVICE=cpu ./run_bash.sh serve`. CPU inference also works with CUDA-enabled PyTorch. If you initially installed CPU-only PyTorch and later need CUDA, create a fresh venv or reinstall the matching CUDA wheels.
+If CUDA memory is insufficient, use a smaller analysis edge (512 or 480), or start with `IMAGE_ENGINE_RAFT_DEVICE=cpu ./run_bash.sh serve`. CPU inference also works with CUDA-enabled PyTorch. If you initially installed CPU-only PyTorch and later need CUDA, rerun install_library.sh with IMAGE_ENGINE_RAFT_DEVICE=cuda to install the matching CUDA wheels.
 
 ## Recommended A/B test
 

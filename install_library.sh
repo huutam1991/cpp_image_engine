@@ -298,6 +298,152 @@ install_nlohmann_json_if_missing() {
     )
 }
 
+# EbSynth: upstream CPU executable, installed inside this project.
+install_ebsynth_if_missing() {
+    local ebsynth="$DEP_DIR/motion/ebsynth"
+    local binary="$ebsynth/bin/ebsynth"
+
+    if [[ -s "$binary" && -x "$binary" ]]; then
+        echo "[✔] EbSynth already installed -> skipping build."
+        return
+    fi
+
+    echo "[Installing] EbSynth (CPU)"
+    mkdir -p "$DEP_DIR/motion"
+
+    if [[ ! -f "$ebsynth/build-linux-cpu_only.sh" ]]; then
+        git clone --depth 1 https://github.com/jamriska/ebsynth.git "$ebsynth"
+    else
+        echo "[✔] EbSynth source found."
+    fi
+
+    (
+        cd "$ebsynth"
+        mkdir -p bin
+        bash build-linux-cpu_only.sh
+    )
+
+    if [[ ! -s "$binary" || ! -x "$binary" ]]; then
+        echo "ERROR: EbSynth installation is incomplete." >&2
+        return 1
+    fi
+
+    git -C "$ebsynth" rev-parse HEAD
+}
+
+# RAFT uses a dedicated Python environment; do not modify system/Conda packages.
+install_raft_venv_if_missing() {
+    local motion="$DEP_DIR/motion"
+    local python="${MOTION_PYTHON_BIN:-python3}"
+    local venv="$motion/venv/bin/python"
+
+    if [[ -x "$venv" ]] && "$venv" -m pip --version >/dev/null 2>&1; then
+        echo "[✔] RAFT Python environment is already installed."
+        return
+    fi
+
+    if ! command -v "$python" >/dev/null 2>&1; then
+        if [[ "$python" == "python3" ]]; then
+            install_if_missing python3
+        else
+            echo "ERROR: Python interpreter not found: $python" >&2
+            return 1
+        fi
+    fi
+
+    "$python" -c 'import sys; assert (3, 8) <= sys.version_info[:2] <= (3, 12), "Use Python 3.8–3.12 (MOTION_PYTHON_BIN)"'
+
+    # Install the matching Ubuntu venv package only if the selected system Python needs it.
+    if ! "$python" -c 'import venv, ensurepip' >/dev/null 2>&1; then
+        local interpreter
+        interpreter="$(readlink -f "$(command -v "$python")")"
+        if [[ "$interpreter" == /usr/bin/python* ]]; then
+            local version
+            version="$("$python" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+            install_if_missing "python$version-venv"
+        else
+            echo "ERROR: $python does not provide venv/ensurepip. Use a Python 3.8–3.12 installation with venv." >&2
+            return 1
+        fi
+    fi
+
+    echo "[Installing] RAFT Python environment"
+    mkdir -p "$motion"
+    "$python" -m venv "$motion/venv"
+
+    if ! "$venv" -m pip --version >/dev/null 2>&1; then
+        echo "ERROR: RAFT Python environment has no pip." >&2
+        return 1
+    fi
+}
+
+check_raft_packages() {
+    local venv="$1"
+    local device="$2"
+
+    "$venv" -c '
+import sys
+import numpy
+import torch
+import torchvision
+from torchvision.models.optical_flow import raft_small
+assert int(numpy.__version__.split(".")[0]) < 2
+assert torch.__version__.split("+")[0] == "2.4.1"
+assert torchvision.__version__.split("+")[0] == "0.19.1"
+assert sys.argv[1] != "cuda" or torch.version.cuda is not None
+' "$device" >/dev/null 2>&1
+}
+
+install_raft_if_missing() {
+    local motion="$DEP_DIR/motion"
+    local venv="$motion/venv/bin/python"
+    local device="${IMAGE_ENGINE_RAFT_DEVICE:-cuda}"
+    local index
+    local wheel
+
+    case "$device" in
+        cuda)
+            index="https://download.pytorch.org/whl/cu124"
+            wheel="cu124"
+            ;;
+        cpu)
+            index="https://download.pytorch.org/whl/cpu"
+            wheel="cpu"
+            ;;
+        *)
+            echo "ERROR: IMAGE_ENGINE_RAFT_DEVICE must be cuda or cpu." >&2
+            return 1
+            ;;
+    esac
+
+    install_raft_venv_if_missing
+
+    if "$venv" -c 'import numpy; assert int(numpy.__version__.split(".")[0]) < 2' >/dev/null 2>&1; then
+        echo "[✔] RAFT NumPy is already installed."
+    else
+        echo "[Installing] RAFT NumPy"
+        "$venv" -m pip install --no-cache-dir "numpy<2"
+    fi
+
+    if check_raft_packages "$venv" "$device"; then
+        echo "[✔] RAFT PyTorch/Torchvision already installed."
+    else
+        echo "[Installing] RAFT PyTorch/Torchvision ($device)"
+        "$venv" -m pip install --no-cache-dir --index-url "$index" \
+            "torch==2.4.1+$wheel" "torchvision==0.19.1+$wheel"
+
+        if ! check_raft_packages "$venv" "$device"; then
+            echo "ERROR: RAFT PyTorch/Torchvision installation is incomplete or incompatible." >&2
+            return 1
+        fi
+    fi
+
+    # Torchvision reuses its cached model weights and downloads them only if missing.
+    # Always verify inference to detect CUDA/runtime problems before starting the engine.
+    "$venv" "$SCRIPT_DIR/tools/raft_worker.py" --device "$device" --cache "$motion/torch_cache" --check
+    echo "[✔] RAFT-Small is ready."
+}
+
 install_dependency_packages
 install_yt_dlp_if_missing
 install_js_runtime_if_missing
@@ -305,6 +451,8 @@ install_cuda_if_missing
 install_stable_diffusion_if_missing
 install_cpp_httplib_if_missing
 install_nlohmann_json_if_missing
+install_ebsynth_if_missing
+install_raft_if_missing
 
 echo
-echo "All image generation, video processing and web server dependencies are ready."
+echo "All image generation, video processing, motion and web server dependencies are ready."

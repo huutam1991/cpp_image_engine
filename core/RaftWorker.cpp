@@ -44,7 +44,7 @@ void require_file(const fs::path& path, bool executable)
     if (!fs::is_regular_file(path) || (executable && access(path.c_str(), X_OK) != 0))
     {
         throw std::runtime_error("Missing motion dependency: " + path.string() +
-                                 ". Run bash install_motion_library.sh.");
+                                 ". Run bash install_library.sh.");
     }
 }
 void wait_ready(int fd, short events)
