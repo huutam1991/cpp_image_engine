@@ -6,6 +6,7 @@
 #include "FrameCorrectionEngine.hpp"
 #include "AdaptiveImageGenerator.hpp"
 #include "AdaptiveKeyframeEngine.hpp"
+#include "AdaptiveKeyframeDefaults.hpp"
 #include "ForegroundBackgroundEngine.hpp"
 #include "CharacterGeometryEngine.hpp"
 #include "LocalRegionCorrectionEngine.hpp"
@@ -163,6 +164,7 @@ JobRequest parse_job(const std::string& text)
 
     JobRequest job;
     job.stage = body.at("stage").get<std::string>();
+    const bool adaptive_only = job.stage == "adaptive";
     job.url = body.value("url", std::string{});
     job.video = body.value("video", std::string{});
     job.project = body.value("project", std::string{});
@@ -190,12 +192,12 @@ JobRequest parse_job(const std::string& text)
         "sampling_steps", SamplingSettings::DEFAULT_STEPS, SamplingSettings::MAX_STEPS)));
 
     job.max_pairs = static_cast<std::size_t>(read_number(body, "max_pairs", 24, 50000));
-    job.analysis_edge = static_cast<int>(read_number(body, "analysis_edge", 640, 1280));
+    job.analysis_edge = static_cast<int>(read_number(body, "analysis_edge", adaptive_only ? AdaptiveKeyframeDefaults::ANALYSIS_EDGE : 640, 1280));
     job.min_score = body.value("min_score", 80.0);
     job.propagation_coverage = body.value("propagation_coverage", 0.93);
     job.motion_mode = body.value("motion_mode", std::string("farneback"));
-    job.min_anchor_gap = static_cast<std::size_t>(read_number(body, "min_anchor_gap", 3, 240));
-    job.max_anchor_gap = static_cast<std::size_t>(read_number(body, "max_anchor_gap", 8, 240));
+    job.min_anchor_gap = static_cast<std::size_t>(read_number(body, "min_anchor_gap", adaptive_only ? AdaptiveKeyframeDefaults::MIN_GAP : 3, 240));
+    job.max_anchor_gap = static_cast<std::size_t>(read_number(body, "max_anchor_gap", adaptive_only ? AdaptiveKeyframeDefaults::MAX_GAP : 8, 240));
     job.local_risk_threshold = body.value("local_risk_threshold", 0.12);
     job.motion_threshold_px = body.value("motion_threshold_px", 6.0);
     job.preserve_background = body.value("preserve_background", true);
@@ -211,7 +213,15 @@ JobRequest parse_job(const std::string& text)
     job.baseline = body.value("baseline", std::string{});
     job.selected_frame = body.value("selected_frame", std::string{"all"});
     job.max_repairs = static_cast<std::size_t>(read_number(body, "max_repairs", 24, 50000));
-    job.max_flux_calls = static_cast<std::size_t>(read_number(body, "max_flux_calls", 0, 50));
+    if (adaptive_only && (!body.contains("max_flux_calls") || body.at("max_flux_calls") == "unlimited"))
+    {
+        job.max_flux_calls = AdaptiveKeyframeDefaults::UNLIMITED_FLUX_CALLS;
+    }
+    else
+    {
+        job.max_flux_calls = static_cast<std::size_t>(read_number(body, "max_flux_calls", 0,
+            adaptive_only ? AdaptiveKeyframeDefaults::MAX_EXPLICIT_FLUX_CALLS : 50));
+    }
 
     job.donor = body.value("donor", std::string{});
     job.region_threshold = body.value("region_threshold", 0.10);

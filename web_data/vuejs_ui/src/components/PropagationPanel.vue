@@ -15,20 +15,21 @@ const props = defineProps({
     segmentation: Boolean,
 })
 const emit = defineEmits(['submit', 'select', 'cancel', 'inspect'])
+const adaptiveOnly = props.adaptive && !props.segmentation
 const input = ref('')
 const baseline = ref('')
 const output = ref('')
 const frames = ref(24)
 const edge = ref(1024)
-const analysis = ref(640)
+const analysis = ref(adaptiveOnly ? 768 : 640)
 const coverage = ref(93)
-const flux = ref(props.adaptive ? 8 : 0)
+const flux = ref(adaptiveOnly ? '' : props.adaptive ? 8 : 0)
 const samplingSteps = ref(DEFAULT_SAMPLING_STEPS)
 const prompt = ref('')
 const mode = ref(props.adaptive ? 'raft' : 'raft_ebsynth')
 const stage = props.segmentation ? 'segmentation' : props.adaptive ? 'adaptive' : 'propagate'
-const minGap = ref(3)
-const maxGap = ref(8)
+const minGap = ref(adaptiveOnly ? 1 : 3)
+const maxGap = ref(adaptiveOnly ? 4 : 8)
 const localRisk = ref(12)
 const motionThreshold = ref(6)
 const preserveBackground = ref(true)
@@ -72,7 +73,7 @@ watch(input, value =>
 {
     const list = props.workspace.output_projects
     baseline.value = (!props.adaptive || props.segmentation) && list.includes(value) ? value : ''
-    flux.value = props.segmentation ? (baseline.value ? 0 : 8) : props.adaptive ? 8 : baseline.value ? 0 : 1
+    flux.value = props.segmentation ? (baseline.value ? 0 : 8) : adaptiveOnly ? '' : baseline.value ? 0 : 1
     output.value = suggestedName()
 }, { immediate: true })
 
@@ -83,7 +84,7 @@ watch(baseline, value =>
 })
 watch(mode, value =>
 {
-    if (value !== 'farneback' && analysis.value > 768) analysis.value = 640
+    if (value !== 'farneback' && analysis.value > 768) analysis.value = adaptiveOnly ? 768 : 640
     output.value = suggestedName()
 })
 
@@ -93,16 +94,17 @@ const percentage = computed(() => latestJob.value ? progress(latestJob.value) : 
 const exists = computed(() => props.workspace.output_projects.includes(output.value))
 const validName = computed(() => /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,179}$/.test(output.value))
 const validInteger = (v, a, b) => Number.isInteger(v) && v >= a && v <= b
+const unlimitedFlux = computed(() => adaptiveOnly && flux.value === '')
 const canRun = computed(() => props.connected && !props.submitting && !busy.value &&
     input.value && validName.value && !exists.value && output.value !== baseline.value &&
     validInteger(frames.value, 0, 50000) && validInteger(edge.value, 128, 2048) && edge.value % 32 === 0 &&
-    validInteger(analysis.value, 160, mode.value === 'farneback' && !props.segmentation ? 1280 : 768) && validInteger(flux.value, 0, 50) && validSamplingSteps(samplingSteps.value) &&
+    validInteger(analysis.value, 160, mode.value === 'farneback' && !props.segmentation ? 1280 : 768) && (unlimitedFlux.value || validInteger(flux.value, 0, adaptiveOnly ? 50000 : 50)) && validSamplingSteps(samplingSteps.value) &&
     Number.isFinite(coverage.value) && coverage.value >= 0 && coverage.value <= 100 &&
     (!props.segmentation || (validInteger(foregroundThreshold.value, 10, 90) && validInteger(foregroundGuard.value, 2, 32))) &&
     (!props.adaptive || (validInteger(minGap.value, 1, 240) &&
         validInteger(maxGap.value, minGap.value, 240) && validInteger(localRisk.value, 1, 100) &&
         Number.isFinite(motionThreshold.value) && motionThreshold.value >= 0.5 && motionThreshold.value <= 100 &&
-        (Boolean(baseline.value) || flux.value > 0))))
+        (Boolean(baseline.value) || unlimitedFlux.value || flux.value > 0))))
 const pages = computed(() => Math.max(1, Math.ceil((report.value?.row_total || 0) / 25)))
 const before = computed(() => compareProject.value || report.value?.input_project || input.value)
 const beforeKind = computed(() => compareProject.value ? 'output' : 'input')
@@ -227,7 +229,7 @@ function run()
         stage, project: input.value, baseline: baseline.value,
         output: output.value, max_frames: frames.value, long_edge: edge.value,
         analysis_edge: analysis.value, propagation_coverage: coverage.value / 100,
-        max_flux_calls: flux.value, sampling_steps: samplingSteps.value, prompt: prompt.value, motion_mode: mode.value,
+        max_flux_calls: unlimitedFlux.value ? 'unlimited' : flux.value, sampling_steps: samplingSteps.value, prompt: prompt.value, motion_mode: mode.value,
         ...(props.adaptive ? {
             min_anchor_gap: minGap.value, max_anchor_gap: maxGap.value,
             local_risk_threshold: localRisk.value / 100, motion_threshold_px: motionThreshold.value,
@@ -283,7 +285,7 @@ onUnmounted(() =>
                         <label>Motion analysis edge<input v-model.number="analysis" type="number" min="160" :max="mode === 'farneback' && !segmentation ? 1280 : 768" :disabled="busy" /></label>
                         <label>Reliable coverage threshold (%)<input v-model.number="coverage" type="number" min="0" max="100" :disabled="busy" /></label>
                         <label>Sampling steps (new FLUX calls)<input v-model.number="samplingSteps" required type="number" min="1" :max="MAX_SAMPLING_STEPS" step="1" :disabled="busy" /></label>
-                        <label>Max new FLUX calls<input v-model.number="flux" type="number" min="0" max="50" :disabled="busy" /></label>
+                        <label>Max new FLUX calls{{ adaptiveOnly ? ' (blank = unlimited)' : '' }}<input v-model.number="flux" type="number" min="0" :max="adaptiveOnly ? 50000 : 50" :placeholder="adaptiveOnly ? 'Unlimited' : undefined" :disabled="busy" /></label>
                         <template v-if="adaptive">
                             <label>Min anchor gap (frames)<input v-model.number="minGap" type="number" min="1" max="240" :disabled="busy" /></label>
                             <label>Max anchor gap (frames)<input v-model.number="maxGap" type="number" :min="minGap" max="240" :disabled="busy" /></label>
@@ -353,7 +355,7 @@ onUnmounted(() =>
                         <div class="stat"><span>Mask inference time</span><strong>{{ Number.isFinite(report.segmentation_seconds) ? report.segmentation_seconds.toFixed(1) + ' s' : '—' }}</strong></div>
                     </template>
                 </div>
-                <p v-if="adaptive" class="small">FLUX budget: {{ report.flux_calls }} / {{ report.max_flux_calls }} · Reserved scene calls: {{ report.reserved_scene_calls ?? 0 }} · Deferred by min gap: {{ report.deferred_frames ?? 0 }}</p>
+                <p v-if="adaptive" class="small">FLUX budget: {{ report.flux_calls }} / {{ report.unlimited_flux_calls ? 'Unlimited' : report.max_flux_calls }} · Reserved scene calls: {{ report.reserved_scene_calls ?? 0 }} · Deferred by min gap: {{ report.deferred_frames ?? 0 }}</p>
                 <p v-if="adaptive && report.anchor_frames?.length" class="small muted">Anchor frames: {{ report.anchor_frames.slice(0, 40).join(', ') }}{{ report.anchor_frames.length > 40 ? '…' : '' }}</p>
                 <p v-if="adaptive && report.budget_limited_frames" class="small error-box">Some frames needed a new anchor but the remaining budget was reserved or exhausted.</p>
                 <p v-if="report.complete" class="small muted">This run avoided {{ report.processed_frames - report.flux_calls }} new FLUX calls versus generating every frame. Reused anchors were generated previously.</p>

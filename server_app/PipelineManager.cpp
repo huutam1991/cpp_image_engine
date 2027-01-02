@@ -1,4 +1,5 @@
 #include "PipelineManager.hpp"
+#include "AdaptiveKeyframeDefaults.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -290,7 +291,8 @@ std::vector<std::string> PipelineManager::make_command(const JobRequest& r) cons
             (r.motion_mode != "farneback" && r.motion_mode != "raft" && r.motion_mode != "raft_ebsynth") ||
             (r.motion_mode != "farneback" && r.analysis_edge > 768) ||
             !std::isfinite(r.propagation_coverage) || r.propagation_coverage < 0.0 ||
-            r.propagation_coverage > 1.0 || r.max_flux_calls > 50 ||
+            r.propagation_coverage > 1.0 ||
+            !AdaptiveKeyframeDefaults::valid_flux_budget(r.max_flux_calls, r.stage == "adaptive") ||
             r.prompt.size() > 16000 || r.prompt.find('\0') != std::string::npos)
         {
             throw std::invalid_argument("Invalid propagation settings.");
@@ -323,7 +325,8 @@ std::vector<std::string> PipelineManager::make_command(const JobRequest& r) cons
         args.insert(args.end(), {r.stage, input.string(), baseline.string(), output.string(),
             std::to_string(r.max_frames), std::to_string(r.long_edge),
             std::to_string(r.analysis_edge), std::to_string(r.propagation_coverage),
-            std::to_string(r.max_flux_calls), r.prompt, r.motion_mode});
+            r.max_flux_calls == AdaptiveKeyframeDefaults::UNLIMITED_FLUX_CALLS ? "unlimited" : std::to_string(r.max_flux_calls),
+            r.prompt, r.motion_mode});
         if (r.stage == "adaptive" || r.stage == "segmentation")
         {
             args.insert(args.end(), {std::to_string(r.min_anchor_gap), std::to_string(r.max_anchor_gap),

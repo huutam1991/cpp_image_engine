@@ -1,5 +1,6 @@
 #include "AdaptiveImageGenerator.hpp"
 #include "AdaptiveKeyframeEngine.hpp"
+#include "AdaptiveKeyframeDefaults.hpp"
 #include "ForegroundBackgroundEngine.hpp"
 #include "MotionPropagationEngine.hpp"
 #include "BatchImageGenerator.hpp"
@@ -143,7 +144,8 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
     }
     if (max_frames > 50000 || long_edge < 128 || long_edge > 2048 || long_edge % 32 ||
         analysis_edge < 160 || analysis_edge > 1280 || !std::isfinite(min_coverage) ||
-        min_coverage < 0 || min_coverage > 1 || max_flux_calls > 50)
+        min_coverage < 0 || min_coverage > 1 ||
+        !AdaptiveKeyframeDefaults::valid_flux_budget(max_flux_calls, adaptive && !segmentation))
     {
         throw std::invalid_argument("Invalid propagation options.");
     }
@@ -243,6 +245,9 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
         throw std::runtime_error("Limit one propagation run to 50,000 frames.");
     }
 
+    const bool unlimited_flux_calls = max_flux_calls == AdaptiveKeyframeDefaults::UNLIMITED_FLUX_CALLS;
+    max_flux_calls = AdaptiveKeyframeDefaults::effective_flux_budget(max_flux_calls, count);
+
     std::size_t needed = 0;
     std::vector<bool> scene_reuse;
     for (const auto& scene : scenes)
@@ -297,6 +302,10 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
         report["deferred_frames"] = 0;
         report["anchor_frames"] = Json::array();
         report["max_flux_calls"] = max_flux_calls;
+        if (!segmentation)
+        {
+            report["unlimited_flux_calls"] = unlimited_flux_calls;
+        }
         report["reserved_scene_calls"] = needed;
         report["adaptive_settings"] = {
             {"min_gap", adaptive->min_gap}, {"max_gap", adaptive->max_gap},
