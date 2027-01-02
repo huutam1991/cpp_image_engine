@@ -2,7 +2,9 @@
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { api } from '../api.js'
 import VideoRangeSelector from './VideoRangeSelector.vue'
-import { stages, DEFAULT_SAMPLING_STEPS, MAX_SAMPLING_STEPS, validSamplingSteps } from '../workflow.js'
+import { stages } from '../workflow.js'
+import { validGeneration, generationPayload } from '../generationSettings.js'
+import CommonGenerationSettings from './CommonGenerationSettings.vue'
 
 const props = defineProps({
     workspace: { type: Object, required: true },
@@ -22,8 +24,6 @@ const form = reactive({
     customOutput: '',
     first_frame: 0,
     last_frame: 23,
-    long_edge: 1024,
-    sampling_steps: DEFAULT_SAMPLING_STEPS,
     prompt: '',
 })
 
@@ -170,15 +170,6 @@ watch([stage, () => form.project], async ([step, project]) =>
     }
 }, { immediate: true })
 
-function selectAllFrames()
-{
-    if (frameCount.value > 0)
-    {
-        form.first_frame = 0
-        form.last_frame = frameCount.value - 1
-    }
-}
-
 const validName = (value) => /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,179}$/.test(value)
 const validInt = (value, low, high) => Number.isInteger(value) && value >= low && value <= high
 
@@ -216,10 +207,9 @@ const validation = computed(() =>
     if (frameCountError.value) return frameCountError.value
     if (!frameCount.value) return 'No source frames available.'
     const last = Math.min(frameCount.value - 1, 99999999)
-    if (!validInt(form.first_frame, 0, last) || !validInt(form.last_frame, form.first_frame, last))
+    if (!validInt(form.first_frame, 0, last) || !validInt(form.last_frame, form.first_frame, last) || form.last_frame - form.first_frame + 1 > 1000000)
         return 'Choose a valid inclusive frame range (0–' + last + ').'
-    if (!validInt(form.long_edge, 128, 2048) || form.long_edge % 32 !== 0) return 'Long edge must be a multiple of 32 between 128 and 2048.'
-    if (!validSamplingSteps(form.sampling_steps)) return 'Sampling steps must be an integer from 1 to 100.'
+    if (!validGeneration()) return 'Check resolution, sampling steps and cooling break settings.'
     if (new TextEncoder().encode(form.prompt).length > 16000) return 'Prompt is too long (16,000 UTF-8 bytes maximum).'
     return ''
 })
@@ -256,8 +246,7 @@ function submit()
             output: outputFolder.value,
             first_frame: form.first_frame,
             last_frame: form.last_frame,
-            long_edge: form.long_edge,
-            sampling_steps: form.sampling_steps,
+            ...generationPayload(),
             prompt: form.prompt,
         })
     }
@@ -346,33 +335,8 @@ function submit()
                     <label v-if="form.output === NEW_FOLDER">New output folder
                         <input v-model.trim="form.customOutput" required maxlength="180" placeholder="video_1_anime" />
                     </label>
-                    <div class="form-row">
-                        <label>First frame
-                            <input v-model.number="form.first_frame" required type="number" min="0"
-                                :max="frameCount > 0 ? frameCount - 1 : undefined" step="1" />
-                        </label>
-                        <label>Last frame (inclusive)
-                            <input v-model.number="form.last_frame" required type="number" :min="form.first_frame || 0"
-                                :max="frameCount > 0 ? frameCount - 1 : undefined" step="1" />
-                        </label>
-                    </div>
-                    <div class="fps-note">
-                        <span class="field-note" role="status">
-                            <template v-if="frameCountPending">Loading source frames…</template>
-                            <template v-else-if="frameCount > 0">Available: 0–{{ frameCount - 1 }}<template v-if="validInt(form.first_frame, 0, frameCount - 1) && validInt(form.last_frame, form.first_frame, frameCount - 1)"> · {{ form.last_frame - form.first_frame + 1 }} selected</template></template>
-                            <template v-else>{{ frameCountError || 'No source frames available.' }}</template>
-                        </span>
-                        <button type="button" class="text-button" :disabled="!frameCount || frameCountPending" @click="selectAllFrames">All frames</button>
-                    </div>
-                    <div class="form-row">
-                        <label>Long edge (pixels)
-                            <input v-model.number="form.long_edge" required type="number" min="128" max="2048" step="32" />
-                        </label>
-                        <label>Sampling steps
-                            <input v-model.number="form.sampling_steps" required type="number" min="1" :max="MAX_SAMPLING_STEPS" step="1" />
-                        </label>
-                    </div>
-                    <p class="field-note">Use 1024 for testing or 1920 for HD; exact dimensions depend on model alignment and source aspect ratio.</p>
+                    <CommonGenerationSettings v-model:first-frame="form.first_frame" v-model:last-frame="form.last_frame"
+                        :frame-count="frameCount" :pending="frameCountPending" :error="frameCountError" :disabled="submitting" :limit="1000000" />
                     <label>Prompt
                         <textarea v-model="form.prompt" rows="4" maxlength="16000" placeholder="Leave blank to use the C++ engine’s default cartoon prompt." />
                     </label>

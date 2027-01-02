@@ -4,6 +4,7 @@
 #include "BatchFrameRange.hpp"
 #include "VideoTimeRanges.hpp"
 #include "SamplingSettings.hpp"
+#include "GenerationWorkSettings.hpp"
 #include "CharacterGeometryPolicy.hpp"
 
 #include <condition_variable>
@@ -40,6 +41,7 @@ struct JobRequest
     std::optional<BatchFrameRange> batch_range;
     int long_edge = 1024;
     int sampling_steps = SamplingSettings::DEFAULT_STEPS;
+    GenerationWorkSettings::CooldownSettings cooldown;
     std::size_t max_pairs = 24;
     int analysis_edge = 640;
     double min_score = 80.0;
@@ -70,6 +72,7 @@ struct JobSnapshot
     std::optional<int> exit_code;
     std::size_t progress_current = 0;
     std::size_t progress_total = 0;
+    std::int64_t cooldown_deadline_ms = 0;
 };
 
 class PipelineManager
@@ -101,6 +104,8 @@ private:
         JobSnapshot snapshot;
         std::vector<std::string> args;
         int sampling_steps = SamplingSettings::DEFAULT_STEPS;
+        GenerationWorkSettings::CooldownSettings cooldown;
+        std::optional<BatchFrameRange> frame_range;
         bool cancel_requested = false;
     };
 

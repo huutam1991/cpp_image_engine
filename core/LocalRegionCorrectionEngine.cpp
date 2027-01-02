@@ -1,3 +1,4 @@
+#include "GenerationWorkSettings.hpp"
 #include "LocalRegionCorrectionEngine.hpp"
 #include "LocalRegionPatch.hpp"
 #include "BatchImageGenerator.hpp"
@@ -454,7 +455,23 @@ int LocalRegionCorrectionEngine::scan(const fs::path& input, const fs::path& bas
     }
     const Sequence sequence(input, baseline);
     const auto path = scan_report_path(input, baseline);
-    const auto total = std::min(sequence.frames.size(), max_frames ? max_frames : std::size_t{50000});
+    const auto range = GenerationWorkSettings::range_from_environment();
+    if (range)
+    {
+        (void)resolve_batch_frame_range(sequence.sources.size(), 0, range);
+    }
+    const auto cooldown = GenerationWorkSettings::CooldownSettings::from_environment();
+    const auto in_range = [&](const std::string& name)
+    {
+        return GenerationWorkSettings::contains(range, static_cast<std::size_t>(std::stoul(name.substr(6, 8))));
+    };
+    const auto available = static_cast<std::size_t>(std::count_if(sequence.frames.begin(), sequence.frames.end(),
+        [&](const auto& entry) { return in_range(entry.first); }));
+    const auto total = std::min(available, max_frames ? max_frames : std::size_t{50000});
+    if (total == 0)
+    {
+        throw std::invalid_argument("No generated frames inside selected range.");
+    }
     Json report = {{"complete", false}, {"input_project", input.filename().string()},
         {"baseline_project", baseline.filename().string()}, {"total_frames", total},
         {"analysis_edge", analysis_edge}, {"sensitivity", sensitivity},
@@ -466,6 +483,10 @@ int LocalRegionCorrectionEngine::scan(const fs::path& input, const fs::path& bas
         if (done >= total)
         {
             break;
+        }
+        if (!in_range(name))
+        {
+            continue;
         }
         const auto full = load(frame);
         const auto size = analysis_size(full.size(), analysis_edge);
@@ -497,6 +518,7 @@ int LocalRegionCorrectionEngine::scan(const fs::path& input, const fs::path& bas
         ++done;
         std::cout << "Local scan " << done << '/' << total << " frames | " << name
                   << " | " << found << " suspect regions\n";
+        cooldown.after_frame(done, done < total);
     }
     report["flagged_frames"] = flagged;
     report["regions"] = regions;
@@ -534,6 +556,12 @@ int LocalRegionCorrectionEngine::repair(const fs::path& input, const fs::path& b
             throw std::invalid_argument("Output must not be inside an existing project.");
         }
     }
+    const auto range = GenerationWorkSettings::range_from_environment();
+    if (range)
+    {
+        (void)resolve_batch_frame_range(sequence.sources.size(), 0, range);
+    }
+    const auto cooldown = GenerationWorkSettings::CooldownSettings::from_environment();
     std::map<std::string, std::vector<cv::Rect>> grouped;
     for (const auto& selection : regions)
     {
@@ -542,6 +570,10 @@ int LocalRegionCorrectionEngine::repair(const fs::path& input, const fs::path& b
             selection.width < 4 || selection.height < 4)
         {
             throw std::invalid_argument("Invalid frame or region selection.");
+        }
+        if (!GenerationWorkSettings::contains(range, static_cast<std::size_t>(std::stoul(selection.frame.substr(6, 8)))))
+        {
+            throw std::invalid_argument("Approved region is outside the selected frame range: " + selection.frame);
         }
         grouped[selection.frame].emplace_back(selection.x, selection.y, selection.width, selection.height);
     }
@@ -646,6 +678,7 @@ int LocalRegionCorrectionEngine::repair(const fs::path& input, const fs::path& b
             throw std::runtime_error("Cannot write preview frame: " + name);
         }
         std::cout << "Local repair " << ++done << '/' << grouped.size() << " frames | " << name << '\n';
+        cooldown.after_frame(done, done < grouped.size());
     }
 
     // Validate AFTER all patches are written, so consecutive repairs are

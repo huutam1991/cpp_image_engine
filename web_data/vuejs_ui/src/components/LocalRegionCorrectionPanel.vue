@@ -1,8 +1,10 @@
 <script setup>
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { api } from '../api.js'
+import { useFrameRange, validGeneration, generationPayload } from '../generationSettings.js'
+import CommonGenerationSettings from './CommonGenerationSettings.vue'
 import { frameNumber, listFrameManifest } from '../frameSequence.js'
-import { activeState, DEFAULT_SAMPLING_STEPS, MAX_SAMPLING_STEPS, validSamplingSteps } from '../workflow.js'
+import { activeState } from '../workflow.js'
 import JobMonitor from './JobMonitor.vue'
 import FrameSequencePlayer from './FrameSequencePlayer.vue'
 
@@ -16,11 +18,10 @@ const input = ref('')
 const baseline = ref('')
 const donor = ref('')
 const output = ref('')
-const maxFrames = ref(0)
+const { first, last, frameCount, pending: rangePending, error: rangeError, valid: rangeValid, payload: rangePayload, contains: rangeContains } = useFrameRange(input, 0)
 const analysisEdge = ref(640)
 const threshold = ref(0.10)
 const flux = ref(0)
-const samplingSteps = ref(DEFAULT_SAMPLING_STEPS)
 const prompt = ref('')
 const manifest = ref([])
 const frame = ref('')
@@ -80,11 +81,11 @@ const validBox = r => [r.x, r.y, r.width, r.height].every(Number.isSafeInteger) 
     r.width * r.height <= 0.8 * r.frameWidth * r.frameHeight
 const validOptions = computed(() => Number.isInteger(analysisEdge.value) && analysisEdge.value >= 160 &&
     analysisEdge.value <= 1280 && Number.isFinite(threshold.value) && threshold.value >= 0.03 && threshold.value <= 0.5 &&
-    Number.isInteger(maxFrames.value) && maxFrames.value >= 0 && maxFrames.value <= 50000)
+    rangeValid.value && validGeneration({ edge: false, flux: flux.value > 0 }))
 const canRepair = computed(() => ready.value && !pendingCarry.value && validOutput.value && validOptions.value &&
-    selected.value.length > 0 && selected.value.length <= maxRegions && selected.value.every(validBox) &&
+    selected.value.length > 0 && selected.value.length <= maxRegions && selected.value.every(r => validBox(r) && rangeContains(frameNumber(r.frame))) &&
     (donor.value || flux.value > 0) && Number.isInteger(flux.value) && flux.value >= 0 && flux.value <= 50 &&
-    (flux.value === 0 || validSamplingSteps(samplingSteps.value)) && donor.value !== baseline.value)
+    donor.value !== baseline.value)
 const reportMatches = computed(() => report.value?.complete && report.value?.input_project === input.value &&
     report.value?.baseline_project === baseline.value && report.value?.output_project === previewProject.value)
 const px = x => x == null ? '—' : x.toFixed(2)
@@ -242,7 +243,7 @@ function runScan()
     selected.value = []
     scanPage.value = 0
     emit('submit', { stage: 'local_scan', project: input.value, output: baseline.value,
-        max_frames: maxFrames.value, analysis_edge: analysisEdge.value, region_threshold: threshold.value })
+        max_frames: 0, ...rangePayload(), ...generationPayload({ edge: false, flux: false }), analysis_edge: analysisEdge.value, region_threshold: threshold.value })
 }
 
 function keyOf(name, r)
@@ -441,7 +442,7 @@ function runRepair()
     previewProject.value = output.value
     emit('submit', { stage: 'local_repair', project: input.value, baseline: baseline.value,
         donor: donor.value, output: output.value, analysis_edge: analysisEdge.value, max_flux_calls: flux.value,
-        sampling_steps: flux.value > 0 ? samplingSteps.value : DEFAULT_SAMPLING_STEPS,
+        ...rangePayload(), ...generationPayload({ edge: false, flux: flux.value > 0 }),
         prompt: prompt.value, regions: selected.value.map(({ frame, x, y, width, height }) => ({ frame, x, y, width, height })) })
 }
 
@@ -496,12 +497,15 @@ onUnmounted(() =>
                         <label>Original project<select v-model="input" :disabled="locked"><option value="" disabled>Select original</option><option v-for="p in workspace.input_projects" :key="p">{{ p }}</option></select></label>
                         <label>Adaptive / generated baseline<select v-model="baseline" :disabled="locked"><option value="" disabled>Select baseline</option><option v-for="p in projects" :key="p">{{ p }}</option></select></label>
                     </div>
-                    <div class="form-row local-three">
-                        <label>Max frames (0 = all)<input v-model.number="maxFrames" :disabled="locked" type="number" min="0" max="50000" required></label>
+                    <div class="form-row">
                         <label>Analysis edge<input v-model.number="analysisEdge" :disabled="locked" type="number" min="160" max="1280" required></label>
                         <label>Risk threshold<input v-model.number="threshold" :disabled="locked" type="number" min="0.03" max="0.5" step="0.01" required></label>
                     </div>
                     <p class="small muted">Lower threshold = more suggestions. Scene cuts and gaps are not compared. The scan never modifies frames or calls FLUX.</p>
+                    <CommonGenerationSettings v-model:first-frame="first" v-model:last-frame="last"
+                        :frame-count="frameCount" :pending="rangePending" :error="rangeError" :disabled="locked"
+                        fixed-resolution :no-flux="flux === 0" repair
+                        scope-note="Applies to scan and repair. All approved regions must be within the range; other baseline frames remain unchanged." />
                     <div class="form-actions"><button class="secondary" type="button" :disabled="!ready || scanLoading" @click="loadScan(true)">Load scan report</button><button class="primary" :disabled="!ready || !validOptions" type="submit">Scan regions</button></div>
                 </form>
             </section>
@@ -579,10 +583,10 @@ onUnmounted(() =>
                 </div>
                 <div class="form-row">
                     <label>Max new FLUX calls (0 = reuse only)<input v-model.number="flux" :disabled="locked" type="number" min="0" max="50"></label>
-                    <label v-if="flux > 0">Sampling steps<input v-model.number="samplingSteps" :disabled="locked" type="number" min="1" :max="MAX_SAMPLING_STEPS" step="1"></label>
                 </div>
                 <label v-if="flux > 0">Optional prompt override<input v-model="prompt" :disabled="locked" maxlength="16000" placeholder="Use baseline generation prompt"></label>
                 <p class="small muted">A donor must have the same resolution. If a donor frame is missing, an explicitly budgeted FLUX call renders a full donor internally, then only the approved pixels are composited. Local alignment and a narrow inside-edge feather reduce seams.</p>
+                <p v-if="selected.some(r => !rangeContains(frameNumber(r.frame)))" class="field-note warning">Approved regions outside the common frame range. Expand the range or remove those regions.</p>
                 <div class="form-actions"><span class="small muted">{{ new Set(selected.map(r => r.frame)).size }} frames · {{ selected.length }} regions</span><button class="primary" :disabled="!canRepair" @click="runRepair">Fix selected regions</button></div>
             </div>
         </section>

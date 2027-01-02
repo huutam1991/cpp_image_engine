@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
 import { activeState, progress, stageName } from '../workflow.js'
+import CooldownStatus from './CooldownStatus.vue'
 
 const props = defineProps({
     jobs: { type: Array, required: true },
@@ -45,7 +46,7 @@ watch(log, async () =>
                     <strong>{{ stageName(job.stage) }}</strong>
                     <span class="small muted">#{{ job.id }}<template v-if="job.project || job.video"> · {{ job.project || job.video }}</template></span>
                 </span>
-                <span class="status" :class="job.state">{{ job.state }}</span>
+                <span class="status" :class="job.state">{{ job.cooldown_remaining_seconds > 0 ? 'cooling' : job.state }}</span>
             </button>
         </div>
 
@@ -60,6 +61,7 @@ watch(log, async () =>
                 <div :class="{ indeterminate: progress(selected) === null && selected.state === 'running' }"
                     :style="{ width: (progress(selected) ?? 0) + '%' }"></div>
             </div>
+            <CooldownStatus :job="selected" />
             <div class="job-footer">
                 <span class="small muted">
                     <template v-if="selected.progress_total">{{ selected.progress_current }} / {{ selected.progress_total }} frames</template>

@@ -5,6 +5,7 @@
 #include "MotionPropagationEngine.hpp"
 #include "BatchImageGenerator.hpp"
 #include "SamplingSettings.hpp"
+#include "GenerationWorkSettings.hpp"
 #include "SceneDetector.hpp"
 #include "TemporalConsistencyEngine.hpp"
 #include "EbSynthEngine.hpp"
@@ -239,7 +240,9 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
         throw std::runtime_error("Extract frames and run scene detection first.");
     }
     const auto scenes = SceneDetector::read_manifest(input / "scenes.csv", frames.size());
-    const auto count = max_frames == 0 ? frames.size() : std::min(max_frames, frames.size());
+    const auto range = resolve_batch_frame_range(frames.size(), max_frames, GenerationWorkSettings::range_from_environment());
+    const auto count = range.count();
+    const auto cooldown = GenerationWorkSettings::CooldownSettings::from_environment();
     if (count > 50000)
     {
         throw std::runtime_error("Limit one propagation run to 50,000 frames.");
@@ -249,15 +252,17 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
     max_flux_calls = AdaptiveKeyframeDefaults::effective_flux_budget(max_flux_calls, count);
 
     std::size_t needed = 0;
-    std::vector<bool> scene_reuse;
-    for (const auto& scene : scenes)
+    std::vector<bool> scene_reuse(scenes.size(), false);
+    for (std::size_t id = 0; id < scenes.size(); ++id)
     {
-        if (scene.first_frame >= count)
+        const auto& scene = scenes[id];
+        const auto selected = intersect_batch_frame_ranges(range, {scene.first_frame, scene.last_frame});
+        if (!selected)
         {
-            break;
+            continue;
         }
-        const bool use_existing = reuse && regular(baseline / frames[scene.first_frame].filename());
-        scene_reuse.push_back(use_existing);
+        const bool use_existing = reuse && regular(baseline / frames[selected->first].filename());
+        scene_reuse[id] = use_existing;
         if (!use_existing)
         {
             ++needed;
@@ -285,6 +290,7 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
         {"baseline_project", reuse ? fs::canonical(baseline).filename().string() : ""},
         {"output_project", target.filename().string()},
         {"total_frames", count}, {"processed_frames", 0},
+        {"first_frame", range.first}, {"last_frame", range.last},
         {"flux_calls", 0}, {"reused_keyframes", 0}, {"new_keyframes", 0},
         {"propagated_frames", 0}, {"review", 0},
         {"min_coverage", min_coverage}, {"analysis_edge", analysis_edge},
@@ -391,7 +397,7 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
             fs::remove(candidate);
             return image;
         };
-        for (std::size_t i = 0; i < count; ++i)
+        for (std::size_t i = range.first; i <= range.last; ++i)
         {
             while (i > scenes.at(scene_id).last_frame)
             {
@@ -399,7 +405,7 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
             }
             const auto& scene = scenes.at(scene_id);
             const auto raw = load(frames[i]);
-            if (i == 0)
+            if (i == range.first)
             {
                 source_size = raw.size();
                 small_size = analysis_size(source_size, analysis_edge);
@@ -410,7 +416,7 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
             }
             const auto current = resize_source(raw, small_size);
             MotionLayerFrame current_layer;
-            const bool new_scene = i == scene.first_frame;
+            const bool new_scene = i == range.first || i == scene.first_frame;
             const bool repeated = layer_engine && !new_scene && cv::norm(previous_source, current, cv::NORM_INF) == 0.0;
             if (layer_engine)
             {
@@ -423,10 +429,10 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
             AdaptiveKeyframeMetrics metrics;
             AdaptiveKeyframeDecision decision;
             double retained_background = 0.0;
-            const std::size_t age_before = i == scene.first_frame ? 0 : i - anchor_index;
+            const std::size_t age_before = new_scene ? 0 : i - anchor_index;
             const auto destination = output / frames[i].filename();
 
-            if (i == scene.first_frame)
+            if (new_scene)
             {
                 const auto existing = baseline / frames[i].filename();
                 if (scene_reuse.at(scene_id))
@@ -442,11 +448,11 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                     {
                         report["reserved_scene_calls"] = remaining_scene_calls;
                     }
-                    anchor_cartoon = generate_anchor(i, long_edge);
+                    anchor_cartoon = generate_anchor(i, render_size.empty() ? long_edge : std::max(render_size.width, render_size.height));
                     method = "new_keyframe";
                     update_count(report, "new_keyframes");
                 }
-                if (i == 0)
+                if (i == range.first)
                 {
                     render_size = anchor_cartoon.size();
                     report["width"] = render_size.width;
@@ -663,17 +669,26 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                 row["layer_conflict"] = result.layer_conflict;
                 row["mask_preview"] = true;
             }
-            report["processed_frames"] = i + 1;
+            const auto processed = i - range.first + 1;
+            report["processed_frames"] = processed;
             report["generation_seconds"] = std::chrono::duration<double>(Clock::now() - started).count();
             previous_source = current;
             previous_cartoon = result.image;
             previous_mask = result.confidence;
-            if (i < 24 || (i + 1) % 10 == 0 || i + 1 == count || refreshed)
+            if (processed <= 24 || processed % 10 == 0 || processed == count || refreshed || cooldown.due(processed, processed < count))
             {
                 write_report(path, report);
             }
-            std::cout << "Propagated " << i + 1 << "/" << count << " frames | "
+            std::cout << "Propagated " << processed << "/" << count << " frames | "
                       << method << " | coverage " << result.coverage * 100.0 << "%\n";
+            cooldown.after_frame(processed, processed < count, [&]
+            {
+                raft.stop();
+                if (layer_engine)
+                {
+                    layer_engine->stop();
+                }
+            });
         }
 
         raft.stop();

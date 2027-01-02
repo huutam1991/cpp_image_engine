@@ -453,6 +453,24 @@ std::uint64_t PipelineManager::submit(const JobRequest& request)
 {
     auto job = std::make_shared<Job>();
     job->sampling_steps = SamplingSettings::validate(request.sampling_steps);
+    request.cooldown.validate();
+    job->cooldown = request.cooldown;
+    job->frame_range = request.batch_range;
+    const bool generation_stage = request.stage == "batch" || request.stage == "propagate" ||
+        request.stage == "adaptive" || request.stage == "segmentation" || request.stage == "geometry" ||
+        request.stage == "correction" || request.stage == "local_scan" || request.stage == "local_repair";
+    if (!generation_stage && (job->frame_range || job->cooldown.every_frames))
+    {
+        throw std::invalid_argument("Frame range/cooldown are only supported for generation and repair jobs.");
+    }
+    if (job->frame_range)
+    {
+        validate_batch_frame_range(*job->frame_range);
+        if (request.stage != "batch" && job->frame_range->count() > 50000)
+        {
+            throw std::invalid_argument("Select at most 50,000 frames per run.");
+        }
+    }
     job->args = make_command(request);
     job->snapshot.stage = request.stage;
     job->snapshot.project = request.project;
@@ -570,6 +588,14 @@ void PipelineManager::append_log(const std::shared_ptr<Job>& job, const std::str
         info.log.erase(0, info.log.size() - MAX_LOG_BYTES);
     }
 
+    // Read complete cooldown markers even if a pipe read splits a line.
+    static const std::regex cooldown_marker(R"(Cooldown deadline: ([0-9]{1,16}) ms\n)");
+    for (auto it = std::sregex_iterator(info.log.begin(), info.log.end(), cooldown_marker);
+         it != std::sregex_iterator(); ++it)
+    {
+        info.cooldown_deadline_ms = std::stoll((*it)[1].str());
+    }
+
     // The last matching progress record in the bounded log wins.
     static const std::regex scene_progress(R"(Scanned ([0-9]+)/([0-9]+) frames)");
     static const std::regex batch_progress(R"(Batch progress: ([0-9]+)/([0-9]+) frames)");
@@ -663,6 +689,7 @@ void PipelineManager::worker_loop()
             std::lock_guard lock(mutex_);
             auto& info = job->snapshot;
             info.exit_code = exit_code;
+            info.cooldown_deadline_ms = 0;
 
             if (job->cancel_requested)
             {
@@ -730,17 +757,34 @@ int PipelineManager::execute(const std::shared_ptr<Job>& job)
 
     // Each queued job owns its own sampling setting. Do not mutate the
     // server process environment, which is shared with other threads/jobs.
-    const std::string prefix = std::string(SamplingSettings::ENV_NAME) + "=";
-    std::string steps_env = prefix + std::to_string(job->sampling_steps);
+    const std::vector<std::string> prefixes{
+        std::string(SamplingSettings::ENV_NAME) + "=",
+        std::string(GenerationWorkSettings::FIRST_ENV) + "=",
+        std::string(GenerationWorkSettings::LAST_ENV) + "=",
+        std::string(GenerationWorkSettings::COOLDOWN_FRAMES_ENV) + "=",
+        std::string(GenerationWorkSettings::COOLDOWN_SECONDS_ENV) + "="};
+    std::vector<std::string> settings{
+        prefixes[0] + std::to_string(job->sampling_steps),
+        prefixes[3] + std::to_string(job->cooldown.every_frames),
+        prefixes[4] + std::to_string(job->cooldown.seconds)};
+    if (job->frame_range)
+    {
+        settings.push_back(prefixes[1] + std::to_string(job->frame_range->first));
+        settings.push_back(prefixes[2] + std::to_string(job->frame_range->last));
+    }
     std::vector<char*> worker_env;
     for (char** entry = environ; *entry; ++entry)
     {
-        if (!std::string_view(*entry).starts_with(prefix))
+        if (std::none_of(prefixes.begin(), prefixes.end(), [&](const auto& prefix)
+            { return std::string_view(*entry).starts_with(prefix); }))
         {
             worker_env.push_back(*entry);
         }
     }
-    worker_env.push_back(steps_env.data());
+    for (auto& setting : settings)
+    {
+        worker_env.push_back(setting.data());
+    }
     worker_env.push_back(nullptr);
 
     pid_t pid = 0;

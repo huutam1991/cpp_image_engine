@@ -1,6 +1,9 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from '../api.js'
+import { useFrameRange, validGeneration, generationPayload } from '../generationSettings.js'
+import CommonGenerationSettings from './CommonGenerationSettings.vue'
+import CooldownStatus from './CooldownStatus.vue'
 import { activeState, progress } from '../workflow.js'
 import FrameSequencePlayer from './FrameSequencePlayer.vue'
 
@@ -12,7 +15,7 @@ const emit = defineEmits(['submit', 'select', 'cancel', 'inspect'])
 const input = ref('')
 const baseline = ref('')
 const output = ref('')
-const frames = ref(24)
+const { first, last, frameCount, pending: rangePending, error: rangeError, valid: rangeValid, payload: rangePayload } = useFrameRange(input)
 const edge = ref(640)
 const confidence = ref(65)
 const minChange = ref(4)
@@ -40,7 +43,7 @@ const validName = computed(() => /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,179}$/.test(out
 const integer = (n, a, b) => Number.isInteger(n) && n >= a && n <= b
 const canRun = computed(() => props.connected && !props.submitting && !busy.value && input.value &&
     baseline.value && validName.value && !exists.value && baseline.value !== output.value &&
-    integer(frames.value, 0, 50000) && integer(edge.value, 320, 768) &&
+    rangeValid.value && validGeneration({ edge: false, flux: false }) && integer(edge.value, 320, 768) &&
     integer(confidence.value, 45, 95) && Number.isFinite(minChange.value) && minChange.value >= 1.5 && minChange.value <= 20 &&
     integer(maxChange.value, 3, 25) && integer(window.value, 2, 12))
 const percentage = computed(() => job.value ? progress(job.value) : report.value?.complete ? 100 : 0)
@@ -110,7 +113,7 @@ watch(() => job.value?.state, load)
 function run()
 {
     emit('submit', { stage: 'geometry', project: input.value, baseline: baseline.value, output: output.value,
-        max_frames: frames.value, analysis_edge: edge.value, geometry_confidence: confidence.value / 100,
+        max_frames: 0, ...rangePayload(), ...generationPayload({ edge: false, flux: false }), analysis_edge: edge.value, geometry_confidence: confidence.value / 100,
         geometry_min_change: minChange.value / 100, geometry_max_scale_change: maxChange.value / 100,
         geometry_window: window.value, geometry_silhouette: silhouette.value })
 }
@@ -174,7 +177,9 @@ onUnmounted(() => { disposed=true; clearInterval(timer); controller?.abort() })
                         <label>Original project<select v-model="input" :disabled="busy"><option v-for="name in workspace.input_projects" :key="name">{{ name }}</option></select></label>
                         <label>Generated baseline<select v-model="baseline" :disabled="busy"><option v-for="name in projects" :key="name">{{ name }}</option></select></label>
                         <label class="wide">New output project<input v-model.trim="output" required :disabled="busy" /></label>
-                        <label>Max frames (0 = all)<input v-model.number="frames" type="number" min="0" max="50000" :disabled="busy" /></label>
+                        <CommonGenerationSettings class="wide" v-model:first-frame="first" v-model:last-frame="last"
+                            :frame-count="frameCount" :pending="rangePending" :error="rangeError" :disabled="busy" fixed-resolution no-flux
+                            scope-note="Only matching baseline frames in this range are processed; pose analysis and correction both count toward the cooling interval." />
                         <label>Analysis long edge<input v-model.number="edge" type="number" min="320" max="768" :disabled="busy" /></label>
                         <label>Person confidence (%)<input v-model.number="confidence" type="number" min="45" max="95" :disabled="busy" /></label>
                         <label>Minimum geometry drift (%)<input v-model.number="minChange" type="number" min="1.5" max="20" step="0.5" :disabled="busy" /></label>
@@ -192,6 +197,7 @@ onUnmounted(() => { disposed=true; clearInterval(timer); controller?.abort() })
                 <div class="geometry-body">
                     <div class="progress-heading"><strong>{{ report?.phase || job?.state || 'Ready' }}</strong><span>{{ report?.analyzed_frames ?? 0 }} analyzed · {{ report?.processed_frames ?? 0 }}/{{ report?.total_frames ?? 0 }} saved</span></div>
                     <div class="progress-track"><div :style="{ width: (percentage ?? 0) + '%' }"></div></div>
+                    <CooldownStatus :job="job" />
                     <div v-if="job" class="geometry-actions"><button class="secondary" @click="emit('select',job.id)">View worker log</button><button v-if="busy" class="secondary" :disabled="cancelling" @click="emit('cancel',job.id)">Cancel</button></div>
                     <pre v-if="log" class="geometry-log">{{ log }}</pre>
                     <p v-if="error || report?.error" class="error-box">{{ error || report.error }}</p>

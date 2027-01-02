@@ -90,6 +90,10 @@ void send_error(httplib::Response& res, int status, const std::string& message)
 
 Json job_json(const JobSnapshot& job, bool include_log)
 {
+    const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    const auto remaining = job.state == "running" ? std::max<std::int64_t>(0,
+        (job.cooldown_deadline_ms - now_ms + 999) / 1000) : 0;
     Json result{
         {"id", job.id},
         {"stage", job.stage},
@@ -100,6 +104,7 @@ Json job_json(const JobSnapshot& job, bool include_log)
         {"state", job.state},
         {"progress_current", job.progress_current},
         {"progress_total", job.progress_total},
+        {"cooldown_remaining_seconds", remaining},
         {"exit_code", nullptr}
     };
 
@@ -196,7 +201,7 @@ JobRequest parse_job(const std::string& text)
     }
     job.threshold = body.value("threshold", 0.20);
     job.max_frames = static_cast<std::size_t>(read_number(body, "max_frames", 24, 1000000));
-    if (job.stage == "batch" && (body.contains("first_frame") || body.contains("last_frame")))
+    if (body.contains("first_frame") || body.contains("last_frame"))
     {
         if (!body.contains("first_frame") || !body.contains("last_frame"))
         {
@@ -205,7 +210,12 @@ JobRequest parse_job(const std::string& text)
         job.batch_range = BatchFrameRange{
             static_cast<std::size_t>(read_number(body, "first_frame", 0, 99999999)),
             static_cast<std::size_t>(read_number(body, "last_frame", 0, 99999999))};
+        validate_batch_frame_range(*job.batch_range);
     }
+    job.cooldown = {static_cast<std::size_t>(read_number(body, "cooldown_every_frames", 0,
+        GenerationWorkSettings::MAX_COOLDOWN_FRAMES)), static_cast<std::size_t>(read_number(body,
+        "cooldown_seconds", 0, GenerationWorkSettings::MAX_COOLDOWN_SECONDS))};
+    job.cooldown.validate();
     job.long_edge = static_cast<int>(read_number(body, "long_edge", 1024, 2048));
     job.sampling_steps = SamplingSettings::validate(static_cast<int>(read_number(body,
         "sampling_steps", SamplingSettings::DEFAULT_STEPS, SamplingSettings::MAX_STEPS)));

@@ -1,3 +1,4 @@
+#include "GenerationWorkSettings.hpp"
 #include "FrameCorrectionEngine.hpp"
 #include "BatchImageGenerator.hpp"
 #include "ConsistencyEvaluator.hpp"
@@ -547,6 +548,12 @@ int FrameCorrectionEngine::run(const fs::path& input_dir,
         throw std::runtime_error("Frame inventory changed; rerun consistency before correction.");
     }
 
+    const auto requested_range = GenerationWorkSettings::range_from_environment();
+    if (requested_range)
+    {
+        (void)resolve_batch_frame_range(frames.size(), 0, requested_range);
+    }
+    const auto cooldown = GenerationWorkSettings::CooldownSettings::from_environment();
     std::vector<std::size_t> targets;
 
     for (const auto& row : baseline_report.at("rows"))
@@ -561,7 +568,7 @@ int FrameCorrectionEngine::run(const fs::path& input_dir,
             throw std::runtime_error("Baseline report no longer matches frame inventory or scenes.");
         }
 
-        if (row.at("status") == "review" &&
+        if (GenerationWorkSettings::contains(requested_range, index) && row.at("status") == "review" &&
             (selected_frame == "all" || row.at("name") == selected_frame))
         {
             targets.push_back(index);
@@ -756,6 +763,7 @@ int FrameCorrectionEngine::run(const fs::path& input_dir,
             save_report(path, report);
             std::cout << "Corrected " << i + 1 << "/" << targets.size() << " targets | "
                       << name << " | " << status << " | " << method << '\n';
+            cooldown.after_frame(i + 1, i + 1 < targets.size());
         }
 
         // Recheck the same analyzed scope after ALL replacements, not just each

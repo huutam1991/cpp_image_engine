@@ -1,7 +1,10 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from '../api.js'
-import { activeState, progress, DEFAULT_SAMPLING_STEPS, MAX_SAMPLING_STEPS, validSamplingSteps } from '../workflow.js'
+import { useFrameRange, validGeneration, generationPayload } from '../generationSettings.js'
+import CommonGenerationSettings from './CommonGenerationSettings.vue'
+import CooldownStatus from './CooldownStatus.vue'
+import { activeState, progress } from '../workflow.js'
 import FrameSequencePlayer from './FrameSequencePlayer.vue'
 
 const props = defineProps({
@@ -21,7 +24,7 @@ const selection = ref(props.preset?.frame || 'all')
 const maxRepairs = ref(0)
 const allowFlux = ref(false)
 const maxFlux = ref(2)
-const samplingSteps = ref(DEFAULT_SAMPLING_STEPS)
+const { first, last, frameCount, pending: rangePending, error: rangeError, valid: rangeValid, payload: rangePayload, contains: rangeContains } = useFrameRange(input, 0)
 const prompt = ref('')
 const baselineReport = ref(null)
 const reviewPage = ref(0)
@@ -62,8 +65,8 @@ const canRun = computed(() => props.connected && !props.submitting && !busy.valu
     input.value && baseline.value && validOutput.value && !outputExists.value &&
     output.value !== baseline.value && baselineReport.value?.complete &&
     baselineReport.value.review > 0 && !baselineLoading.value &&
-    (!allowFlux.value || validSamplingSteps(samplingSteps.value)) &&
-    (selection.value === 'all' || /^frame_\d{8}\.png$/.test(selection.value)))
+    rangeValid.value && validGeneration({ edge: false, flux: allowFlux.value }) &&
+    (selection.value === 'all' || (/^frame_\d{8}\.png$/.test(selection.value) && rangeContains(Number(selection.value.slice(6, 14))))))
 
 function suggestedName()
 {
@@ -208,7 +211,7 @@ function run()
         output: output.value, selected_frame: selection.value,
         max_repairs: selection.value === 'all' ? Number(maxRepairs.value) : 1,
         max_flux_calls: allowFlux.value ? Number(maxFlux.value) : 0,
-        sampling_steps: allowFlux.value ? samplingSteps.value : DEFAULT_SAMPLING_STEPS,
+        ...rangePayload(), ...generationPayload({ edge: false, flux: allowFlux.value }),
         prompt: allowFlux.value ? prompt.value : '',
     })
 }
@@ -247,9 +250,12 @@ function play(row)
                     <div v-if="reviewPages > 1" class="correction-actions"><button type="button" class="secondary small-button" :disabled="reviewPage === 0" @click="reviewPage--">Previous targets</button><span class="small muted">{{ reviewPage + 1 }}/{{ reviewPages }}</span><button type="button" class="secondary small-button" :disabled="reviewPage + 1 >= reviewPages" @click="reviewPage++">More targets</button></div>
                     <label v-if="selection === 'all'">Max repair targets (0 = all)<input v-model.number="maxRepairs" type="number" min="0" max="50000" step="1" required></label>
                     <label class="analysis-check"><input type="checkbox" v-model="allowFlux"> Allow FLUX fallback for unresolved frames</label>
+                    <CommonGenerationSettings v-model:first-frame="first" v-model:last-frame="last"
+                        :frame-count="frameCount" :pending="rangePending" :error="rangeError" :disabled="busy"
+                        fixed-resolution :no-flux="!allowFlux" repair
+                        scope-note="Repair only selected Review frames within this range. Other baseline frames are copied unchanged." />
                     <template v-if="allowFlux">
                         <label>Maximum FLUX calls<input v-model.number="maxFlux" type="number" min="1" max="50" step="1" required></label>
-                        <label>Sampling steps<input v-model.number="samplingSteps" required type="number" min="1" :max="MAX_SAMPLING_STEPS" step="1" /></label>
                         <label>Generation prompt override (optional)<textarea v-model="prompt" maxlength="16000" placeholder="Uses the baseline batch prompt if empty."></textarea></label>
                     </template>
                     <p class="small muted">The engine tries motion warping first. It checks both neighboring pairs and keeps the old frame when confidence or improvement is insufficient.</p>
@@ -261,6 +267,7 @@ function play(row)
                 <div v-if="latestJob" class="job-detail">
                     <div class="progress-heading"><strong>Job #{{ latestJob.id }}</strong><span>{{ latestJob.progress_current }} / {{ latestJob.progress_total || '—' }} targets</span></div>
                     <div class="progress-track"><div :class="{ indeterminate: jobProgress === null && busy }" :style="{ width: (jobProgress ?? 0) + '%' }"></div></div>
+                    <CooldownStatus :job="latestJob" />
                     <div class="job-footer"><span class="small muted">{{ reportMatches ? report.phase : jobProgress === null ? 'Waiting for worker' : jobProgress + '%' }}</span><button v-if="busy" class="danger small-button" :disabled="cancelling || latestJob.state === 'cancelling'" @click="emit('cancel', latestJob.id)">Cancel</button></div>
                     <div v-if="reportMatches && report.phase === 'copying'" class="small muted">Copied {{ report.copied_frames }}/{{ report.total_frames }} frames</div>
                     <div v-if="reportMatches && report.phase === 'rechecking'" class="small muted">All targets processed. Rechecking the full analyzed range.</div>

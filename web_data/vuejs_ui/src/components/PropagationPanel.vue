@@ -1,7 +1,10 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from '../api.js'
-import { activeState, progress, DEFAULT_SAMPLING_STEPS, MAX_SAMPLING_STEPS, validSamplingSteps } from '../workflow.js'
+import { useFrameRange, validGeneration, generationPayload } from '../generationSettings.js'
+import CommonGenerationSettings from './CommonGenerationSettings.vue'
+import CooldownStatus from './CooldownStatus.vue'
+import { activeState, progress } from '../workflow.js'
 import FrameSequencePlayer from './FrameSequencePlayer.vue'
 
 const props = defineProps({
@@ -19,12 +22,10 @@ const adaptiveOnly = props.adaptive && !props.segmentation
 const input = ref('')
 const baseline = ref('')
 const output = ref('')
-const frames = ref(24)
-const edge = ref(1024)
+const { first, last, frameCount, pending: rangePending, error: rangeError, valid: rangeValid, payload: rangePayload } = useFrameRange(input)
 const analysis = ref(adaptiveOnly ? 768 : 640)
 const coverage = ref(93)
 const flux = ref(adaptiveOnly ? '' : props.adaptive ? 8 : 0)
-const samplingSteps = ref(DEFAULT_SAMPLING_STEPS)
 const prompt = ref('')
 const mode = ref(props.adaptive ? 'raft' : 'raft_ebsynth')
 const stage = props.segmentation ? 'segmentation' : props.adaptive ? 'adaptive' : 'propagate'
@@ -97,8 +98,8 @@ const validInteger = (v, a, b) => Number.isInteger(v) && v >= a && v <= b
 const unlimitedFlux = computed(() => adaptiveOnly && flux.value === '')
 const canRun = computed(() => props.connected && !props.submitting && !busy.value &&
     input.value && validName.value && !exists.value && output.value !== baseline.value &&
-    validInteger(frames.value, 0, 50000) && validInteger(edge.value, 128, 2048) && edge.value % 32 === 0 &&
-    validInteger(analysis.value, 160, mode.value === 'farneback' && !props.segmentation ? 1280 : 768) && (unlimitedFlux.value || validInteger(flux.value, 0, adaptiveOnly ? 50000 : 50)) && validSamplingSteps(samplingSteps.value) &&
+    rangeValid.value && validGeneration() &&
+    validInteger(analysis.value, 160, mode.value === 'farneback' && !props.segmentation ? 1280 : 768) && (unlimitedFlux.value || validInteger(flux.value, 0, adaptiveOnly ? 50000 : 50)) &&
     Number.isFinite(coverage.value) && coverage.value >= 0 && coverage.value <= 100 &&
     (!props.segmentation || (validInteger(foregroundThreshold.value, 10, 90) && validInteger(foregroundGuard.value, 2, 32))) &&
     (!props.adaptive || (validInteger(minGap.value, 1, 240) &&
@@ -227,9 +228,9 @@ function run()
     if (!canRun.value) return
     emit('submit', {
         stage, project: input.value, baseline: baseline.value,
-        output: output.value, max_frames: frames.value, long_edge: edge.value,
+        output: output.value, max_frames: 0, ...rangePayload(), ...generationPayload(),
         analysis_edge: analysis.value, propagation_coverage: coverage.value / 100,
-        max_flux_calls: unlimitedFlux.value ? 'unlimited' : flux.value, sampling_steps: samplingSteps.value, prompt: prompt.value, motion_mode: mode.value,
+        max_flux_calls: unlimitedFlux.value ? 'unlimited' : flux.value, prompt: prompt.value, motion_mode: mode.value,
         ...(props.adaptive ? {
             min_anchor_gap: minGap.value, max_anchor_gap: maxGap.value,
             local_risk_threshold: localRisk.value / 100, motion_threshold_px: motionThreshold.value,
@@ -280,11 +281,11 @@ onUnmounted(() =>
                             </select>
                         </label>
                         <label class="wide">New output project<input v-model.trim="output" :disabled="busy" required /></label>
-                        <label>Max frames (0 = all)<input v-model.number="frames" type="number" min="0" max="50000" :disabled="busy" /></label>
-                        <label>New anchor long edge<input v-model.number="edge" type="number" min="128" max="2048" step="32" :disabled="busy" /></label>
+                        <CommonGenerationSettings class="wide" v-model:first-frame="first" v-model:last-frame="last"
+                            :frame-count="frameCount" :pending="rangePending" :error="rangeError" :disabled="busy" anchor-mode
+                            scope-note="The first selected frame starts a new anchor. Source frame numbers are preserved." />
                         <label>Motion analysis edge<input v-model.number="analysis" type="number" min="160" :max="mode === 'farneback' && !segmentation ? 1280 : 768" :disabled="busy" /></label>
                         <label>Reliable coverage threshold (%)<input v-model.number="coverage" type="number" min="0" max="100" :disabled="busy" /></label>
-                        <label>Sampling steps (new FLUX calls)<input v-model.number="samplingSteps" required type="number" min="1" :max="MAX_SAMPLING_STEPS" step="1" :disabled="busy" /></label>
                         <label>Max new FLUX calls{{ adaptiveOnly ? ' (blank = unlimited)' : '' }}<input v-model.number="flux" type="number" min="0" :max="adaptiveOnly ? 50000 : 50" :placeholder="adaptiveOnly ? 'Unlimited' : undefined" :disabled="busy" /></label>
                         <template v-if="adaptive">
                             <label>Min anchor gap (frames)<input v-model.number="minGap" type="number" min="1" max="240" :disabled="busy" /></label>
@@ -322,6 +323,7 @@ onUnmounted(() =>
                     <div class="progress-heading"><strong>{{ report?.phase || latestJob?.state || 'Ready' }}</strong><span>{{ report?.processed_frames ?? latestJob?.progress_current ?? 0 }}/{{ report?.total_frames ?? latestJob?.progress_total ?? 0 }} frames</span></div>
                     <div class="progress-track"><div :style="{ width: (percentage ?? (report?.complete ? 100 : 0)) + '%' }"></div></div>
                     <div v-if="report?.phase === 'checking'" class="small muted">All frames saved. Running temporal consistency analysis.</div>
+                    <CooldownStatus :job="latestJob" />
                     <div v-if="latestJob" class="prop-actions">
                         <button class="secondary" @click="emit('select', latestJob.id)">View worker log</button>
                         <button v-if="busy" class="secondary" :disabled="cancelling" @click="emit('cancel', latestJob.id)">Cancel</button>

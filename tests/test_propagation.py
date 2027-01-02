@@ -3,6 +3,7 @@
 No AI inference or external files are needed."""
 import hashlib
 import json
+import os
 import struct
 import subprocess
 import sys
@@ -78,3 +79,21 @@ with tempfile.TemporaryDirectory(prefix="propagation_test_") as directory:
                for i, row in enumerate(report["rows"]))
     assert subprocess.run(cmd).returncode != 0, "Must reject existing output"
     print("PASS: duplicate-frame lock, source motion, scene cuts, zero FLUX, resolution, immutable baseline")
+
+    # A range starts at its original index, with a new anchor at the first
+    # selected frame, and must still reset at later true scene cuts.
+    ranged = root / "range_result"
+    ranged_cmd = cmd.copy()
+    ranged_cmd[4] = str(ranged)
+    env = dict(os.environ, SD_FIRST_FRAME="5", SD_LAST_FRAME="14",
+               SD_COOLDOWN_EVERY_FRAMES="3", SD_COOLDOWN_SECONDS="1")
+    run = subprocess.run(ranged_cmd, env=env, capture_output=True, text=True, check=True)
+    report = json.loads((ranged / ".propagation/report.json").read_text())
+    assert report["complete"] and report["flux_calls"] == 0
+    assert report["first_frame"] == 5 and report["last_frame"] == 14
+    assert report["processed_frames"] == 10 and report["reused_keyframes"] == 2
+    assert sorted(p.name for p in ranged.glob("frame_*.png")) == [filename(i) for i in range(5, 15)]
+    assert [r["anchor_frame"] for r in report["rows"]] == [5] * 7 + [12] * 3
+    assert run.stdout.count("Cooldown complete; resuming.") == 3
+    assert snapshot(source, baseline) == before
+    print("PASS: nonzero inclusive range, original scene IDs and three timed breaks")

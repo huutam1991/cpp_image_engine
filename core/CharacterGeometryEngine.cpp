@@ -1,3 +1,4 @@
+#include "GenerationWorkSettings.hpp"
 #include "CharacterGeometryEngine.hpp"
 #include "CharacterGeometryWarp.hpp"
 #include "ForegroundBackgroundEngine.hpp"
@@ -148,9 +149,10 @@ std::vector<Frame> sequence(const fs::path& input,const fs::path& baseline,std::
     }
     const auto paths=SceneDetector::list_frames(input);
     const auto scenes=SceneDetector::read_manifest(input/"scenes.csv",paths.size());
+    const auto selected=resolve_batch_frame_range(paths.size(),0,GenerationWorkSettings::range_from_environment());
     std::vector<Frame> frames;
     std::size_t scene=0;
-    for (std::size_t i=0;i<paths.size();++i)
+    for (std::size_t i=selected.first;i<=selected.last;++i)
     {
         while (i>scenes.at(scene).last_frame)
         {
@@ -258,6 +260,7 @@ int CharacterGeometryEngine::run(const fs::path& input,const fs::path& baseline,
         throw std::invalid_argument("Choose a NEW geometry output project.");
     }
     auto frames=sequence(input,baseline,max_frames);
+    const auto cooldown=GenerationWorkSettings::CooldownSettings::from_environment();
     const auto prompt=verify_metadata(input,baseline);
     PoseWorker::check_installation();
     SegmentationWorker::check_installation();
@@ -352,8 +355,10 @@ int CharacterGeometryEngine::run(const fs::path& input,const fs::path& baseline,
                 write_report(path,report);
             }
             std::cout<<"Geometry "<<i+1<<"/"<<total*2<<" steps | pose analysis "<<i+1<<"/"<<total<<"\n";
+            cooldown.after_frame(i+1,true,[&] { pose.stop(); });
         }
 
+        pose.stop();
         report["phase"]="stabilizing";
         write_report(path,report);
         ForegroundBackgroundEngine segmentation(SegmentationSettings{0.35,8,true});
@@ -644,6 +649,7 @@ int CharacterGeometryEngine::run(const fs::path& input,const fs::path& baseline,
             }
             std::cout<<"Geometry "<<total+i+1<<"/"<<total*2<<" steps | "<<f.cartoon.filename().string()
                 <<" | "<<report["rows"].back()["status"].get<std::string>()<<"\n";
+            cooldown.after_frame(total+i+1,i+1<total,[&] { segmentation.stop(); });
         }
         pose.stop();
         segmentation.stop();

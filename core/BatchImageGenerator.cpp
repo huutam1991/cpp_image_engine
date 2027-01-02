@@ -1,6 +1,7 @@
 #include "BatchImageGenerator.hpp"
 #include "BatchOutputPolicy.hpp"
 #include "SamplingSettings.hpp"
+#include "GenerationWorkSettings.hpp"
 #include "SceneDetector.hpp"
 
 #include <stable-diffusion.h>
@@ -428,8 +429,10 @@ int generate_frames(
     validate_long_edge(long_edge);
 
     const auto frames = SceneDetector::list_frames(input_dir);
-    const auto range = resolve_batch_frame_range(frames.size(), max_frames, requested);
-    const bool overwrite = requested.has_value();
+    const auto selected_range = requested ? requested : GenerationWorkSettings::range_from_environment();
+    const auto range = resolve_batch_frame_range(frames.size(), max_frames, selected_range);
+    const auto cooldown = GenerationWorkSettings::CooldownSettings::from_environment();
+    const bool overwrite = selected_range.has_value();
     const auto scenes = SceneDetector::read_manifest(input_dir / "scenes.csv", frames.size());
 
     const cv::Mat first = read_image(frames[range.first]);
@@ -501,9 +504,16 @@ int generate_frames(
                 throw std::runtime_error("Input frame dimensions changed: " + frames[i].string());
             }
 
+            cooldown.after_frame(generated, true, [&]
+            {
+                generator.reset();
+            });
             if (!generator)
             {
-                monitor = std::make_unique<GpuMonitor>();
+                if (!monitor)
+                {
+                    monitor = std::make_unique<GpuMonitor>();
+                }
                 generator = std::make_unique<FluxImageGenerator>(prompt, long_edge, SEED, sampling_steps);
             }
 
