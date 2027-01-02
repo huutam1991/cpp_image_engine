@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <charconv>
 #include <cmath>
 #include <csignal>
 #include <fcntl.h>
@@ -203,14 +204,21 @@ std::vector<std::string> PipelineManager::make_command(const JobRequest& r) cons
     }
     else if (r.stage == "extract")
     {
-        if (r.fps < 1 || r.fps > 60)
+        if (!std::isfinite(r.fps) || (r.fps != 0 && (r.fps < 0.01 || r.fps > 240)))
         {
-            throw std::invalid_argument("FPS must be 1..60.");
+            throw std::invalid_argument("FPS must be source (0) or 0.01..240.");
+        }
+        char buffer[64];
+        const auto formatted = std::to_chars(buffer, buffer + sizeof(buffer), r.fps);
+        if (formatted.ec != std::errc{})
+        {
+            throw std::invalid_argument("Invalid FPS.");
         }
 
         args.insert(args.end(), {"extract",
             workspace_path("input_video", r.video).string(),
-            workspace_path("input_image", r.project).string(), std::to_string(r.fps)});
+            workspace_path("input_image", r.project).string(),
+            r.fps == 0 ? "source" : std::string(buffer, formatted.ptr)});
     }
     else if (r.stage == "scene")
     {

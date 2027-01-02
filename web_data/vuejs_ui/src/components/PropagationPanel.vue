@@ -372,7 +372,7 @@ onUnmounted(() =>
                     ({{ comparison.delta >= 0 ? '+' : '' }}{{ comparison.delta.toFixed(1) }} score points; not a measured accuracy percentage).
                 </p>
                 <div v-if="playback">
-                    <FrameSequencePlayer :input-project="before" :output-project="report.output_project"
+                    <FrameSequencePlayer :source-project="report.input_project" :input-project="before" :output-project="report.output_project"
                         :input-kind="beforeKind" :first-label="beforeKind === 'output' ? compareProject : 'Original'"
                         :second-label="segmentation ? 'Layered generation' : adaptive ? 'Adaptive keyframes' : modeName(report.motion_mode)" :initial-frame="frame" :revision="revision" />
                 </div>

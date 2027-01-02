@@ -1,5 +1,6 @@
 #include "HttpServer.hpp"
 #include "PipelineManager.hpp"
+#include "VideoFrameExtractor.hpp"
 #include "SceneDetector.hpp"
 #include "TemporalConsistencyEngine.hpp"
 #include "FrameCorrectionEngine.hpp"
@@ -167,7 +168,11 @@ JobRequest parse_job(const std::string& text)
     job.project = body.value("project", std::string{});
     job.output = body.value("output", std::string{});
     job.prompt = body.value("prompt", std::string{});
-    job.fps = static_cast<int>(read_number(body, "fps", 24, 60));
+    if (body.contains("fps") && !body.at("fps").is_number())
+    {
+        throw std::invalid_argument("Expected numeric FPS (0 = source).");
+    }
+    job.fps = body.value("fps", 0.0);
     job.threshold = body.value("threshold", 0.20);
     job.max_frames = static_cast<std::size_t>(read_number(body, "max_frames", 24, 1000000));
     job.long_edge = static_cast<int>(read_number(body, "long_edge", 1024, 2048));
@@ -424,6 +429,31 @@ int HttpServer::run(int port, const fs::path& executable,
             {"output_projects", directory_names(root / "output_image", true)}
         });
     });
+
+    server.Get(R"(/api/video-info/([A-Za-z0-9_.-]+))",
+        [&](const httplib::Request& req, httplib::Response& res)
+        {
+            const auto path = pipeline.workspace_path("input_video", req.matches[1].str());
+            if (!fs::is_regular_file(path))
+            {
+                send_error(res, 404, "Video not found.");
+                return;
+            }
+            const auto rate = VideoFrameExtractor::probe(path);
+            send_json(res, Json{{"fps", rate ? Json(rate->fps) : Json(nullptr)},
+                {"rate", rate ? Json(rate->rate) : Json(nullptr)},
+                {"kind", rate ? Json(rate->kind) : Json(nullptr)}});
+        });
+
+    server.Get(R"(/api/frame-rate/([A-Za-z0-9_.-]+))",
+        [&](const httplib::Request& req, httplib::Response& res)
+        {
+            const auto dir = pipeline.workspace_path("input_image", req.matches[1].str());
+            const auto rate = VideoFrameExtractor::extracted_rate(dir);
+            send_json(res, Json{{"fps", rate ? Json(rate->fps) : Json(nullptr)},
+                {"rate", rate ? Json(rate->rate) : Json(nullptr)},
+                {"kind", rate ? Json(rate->kind) : Json(nullptr)}});
+        });
 
     server.Get("/api/jobs", [&](const httplib::Request&, httplib::Response& res)
     {

@@ -1,5 +1,6 @@
 <script setup>
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onUnmounted, reactive, ref, watch } from 'vue'
+import { api } from '../api.js'
 import { stages } from '../workflow.js'
 
 const props = defineProps({
@@ -13,7 +14,7 @@ const form = reactive({
     url: '',
     video: '',
     extractProject: '',
-    fps: 24,
+    fps: '',
     project: '',
     threshold: 0.15,
     output: '',
@@ -22,6 +23,14 @@ const form = reactive({
     prompt: '',
 })
 
+const sourceRate = ref(null)
+const sourcePending = ref(false)
+const sourceError = ref('')
+const useSource = ref(true)
+let probeController
+let probeEpoch = 0
+const sourceFpsText = computed(() => Number.isFinite(sourceRate.value?.fps)
+    ? Number(sourceRate.value.fps.toFixed(6)).toString() : '')
 const current = computed(() => stages.find((s) => s.key === stage.value))
 
 watch(() => props.workspace.videos, (videos) =>
@@ -47,6 +56,47 @@ watch(() => form.video, (video, old) =>
     {
         form.extractProject = stem(video)
     }
+    probeController?.abort()
+    const epoch = ++probeEpoch
+    sourceRate.value = null
+    sourceError.value = ''
+    useSource.value = true
+    form.fps = ''
+    sourcePending.value = Boolean(video)
+    if (!video) return
+    const controller = new AbortController()
+    probeController = controller
+    api.videoInfo(video, controller.signal).then(info =>
+    {
+        if (epoch !== probeEpoch) return
+        if (Number.isFinite(info.fps) && info.fps > 0)
+        {
+            sourceRate.value = info
+            if (useSource.value) form.fps = Number(info.fps.toFixed(6))
+        }
+        else
+        {
+            sourceError.value = 'FPS metadata unavailable. Source mode still preserves every decoded frame.'
+        }
+    }).catch(err =>
+    {
+        if (epoch !== probeEpoch || err.name === 'AbortError') return
+        sourceError.value = 'Could not detect FPS. Source mode still preserves every decoded frame.'
+    }).finally(() =>
+    {
+        if (epoch === probeEpoch) sourcePending.value = false
+    })
+}, { immediate: true })
+
+function resetFps()
+{
+    useSource.value = true
+    form.fps = sourceRate.value ? Number(sourceRate.value.fps.toFixed(6)) : ''
+}
+onUnmounted(() =>
+{
+    ++probeEpoch
+    probeController?.abort()
 })
 
 watch(() => form.project, (project, old) =>
@@ -72,7 +122,7 @@ const validation = computed(() =>
     {
         if (!props.workspace.videos.includes(form.video)) return 'Select an input video.'
         if (!validName(form.extractProject)) return 'Use a folder name with letters, numbers, underscores, hyphens or periods.'
-        if (!validInt(form.fps, 1, 60)) return 'FPS must be between 1 and 60.'
+        if (!useSource.value && (!Number.isFinite(form.fps) || form.fps < 0.01 || form.fps > 240)) return 'Custom FPS must be between 0.01 and 240.'
         return ''
     }
 
@@ -106,7 +156,7 @@ function submit()
     }
     else if (stage.value === 'extract')
     {
-        Object.assign(body, { video: form.video, project: form.extractProject, fps: form.fps })
+        Object.assign(body, { video: form.video, project: form.extractProject, fps: useSource.value ? 0 : form.fps })
     }
     else if (stage.value === 'scene')
     {
@@ -165,9 +215,19 @@ function submit()
                 </label>
                 <div class="form-row">
                     <label>Frame folder <input v-model.trim="form.extractProject" required placeholder="video_1" /></label>
-                    <label>FPS <input v-model.number="form.fps" required type="number" min="1" max="60" step="1" /></label>
+                    <label>FPS
+                        <input v-model.number="form.fps" :required="!useSource" type="number"
+                            :min="useSource ? undefined : 0.01" :max="useSource ? undefined : 240" step="any"
+                            placeholder="Source rate" @input="useSource = false" />
+                    </label>
                 </div>
-                <p class="field-note">Output: input_image/{{ form.extractProject || '…' }} · {{ form.fps || '—' }} FPS</p>
+                <div class="fps-note">
+                    <span v-if="sourcePending" class="field-note" role="status">Detecting source FPS…</span>
+                    <span v-else-if="sourceRate" class="field-note">Source {{ sourceRate.kind === 'nominal' ? 'nominal' : 'average' }} FPS: <strong>{{ sourceFpsText }}</strong> ({{ sourceRate.rate }})</span>
+                    <span v-else-if="sourceError" class="field-note warning">{{ sourceError }}</span>
+                    <button type="button" class="text-button" @click="resetFps">Use source FPS</button>
+                </div>
+                <p class="field-note">Output: input_image/{{ form.extractProject || '…' }} · {{ useSource ? 'Source — preserve every decoded frame' : (form.fps || '—') + ' FPS — resample' }}</p>
             </template>
 
             <template v-else>
@@ -207,3 +267,7 @@ function submit()
         </form>
     </section>
 </template>
+
+<style scoped>
+.fps-note { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }
+</style>

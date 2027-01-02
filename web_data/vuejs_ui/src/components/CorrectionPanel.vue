@@ -306,7 +306,7 @@ function play(row)
         </section>
         <section v-if="playback && reportMatches && report.complete" class="panel">
             <div class="panel-heading"><div><h2>Before / After Playback</h2><p>Matched frames, synchronized playback at 24 FPS. No MP4 encoding.</p></div><button class="secondary small-button" @click="playback = false">Close player</button></div>
-            <FrameSequencePlayer :input-project="baseline" :output-project="output" input-kind="output"
+            <FrameSequencePlayer :source-project="input" :input-project="baseline" :output-project="output" input-kind="output"
                 first-label="Before" second-label="After" :revision="revision" :initial-frame="initialFrame" />
         </section>
     </div>

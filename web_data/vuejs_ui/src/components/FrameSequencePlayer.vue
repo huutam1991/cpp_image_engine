@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { api } from '../api.js'
 import { frameNumber, listFrameManifest, matchFrameSegments, PairedFrameBuffer } from '../frameSequence.js'
 
 const props = defineProps({
@@ -8,6 +9,7 @@ const props = defineProps({
     initialFrame: { type: String, default: '' },
     revision: { type: Number, default: 0 },
     inputKind: { type: String, default: 'input' },
+    sourceProject: { type: String, default: '' },
     firstLabel: { type: String, default: 'Original' },
     secondLabel: { type: String, default: 'Generated' },
 })
@@ -31,6 +33,11 @@ const playing = ref(false)
 const buffering = ref(false)
 const loop = ref(true)
 const fps = ref(24)
+const projectRate = ref(null)
+const rateOptions = computed(() => [...new Set([12,15,23.976,24,25,29.97,30,48,50,60,120,
+    ...(projectRate.value ? [projectRate.value.fps] : [])])].sort((a,b)=>a-b))
+let rateController
+let rateEpoch = 0
 const speed = ref(1)
 const current = ref(0)
 const displayed = ref(-1)
@@ -504,6 +511,31 @@ function onVisibilityChange()
     }
 }
 
+watch(() => props.sourceProject || (props.inputKind === 'input' ? props.inputProject : ''), async project =>
+{
+    rateController?.abort()
+    const epoch = ++rateEpoch
+    projectRate.value = null
+    fps.value = 24
+    if (!project) return
+    const controller = new AbortController()
+    rateController = controller
+    try
+    {
+        const rate = await api.frameRate(project, controller.signal)
+        if (epoch !== rateEpoch || disposed) return
+        if (Number.isFinite(rate.fps) && rate.fps > 0)
+        {
+            projectRate.value = rate
+            if (fps.value === 24) fps.value = rate.fps
+        }
+    }
+    catch (error)
+    {
+        // Legacy projects and servers have no extraction sidecar; retain
+        // manual playback FPS controls and the existing 24 FPS fallback.
+    }
+}, { immediate: true })
 watch([() => props.inputProject, () => props.outputProject, () => props.inputKind, () => props.revision], loadManifests, { immediate: true })
 watch(loop, updatePlan)
 watch([fps, speed], () =>
@@ -519,6 +551,8 @@ onUnmounted(() =>
 {
     disposed = true
     manifestEpoch++
+    ++rateEpoch
+    rateController?.abort()
     manifestController?.abort()
     pause()
     buffer.reset()
@@ -586,7 +620,7 @@ onUnmounted(() =>
                     <div class="transport-options">
                         <label>Source FPS
                             <select v-model.number="fps" aria-label="Source FPS">
-                                <option v-for="value in [12, 15, 23.976, 24, 25, 30, 48, 50, 60]" :key="value" :value="value">{{ value }}</option>
+                                <option v-for="value in rateOptions" :key="value" :value="value">{{ Number(value.toFixed(6)) }}{{ value === projectRate?.fps ? ' (extracted)' : '' }}</option>
                             </select>
                         </label>
                         <label>Speed

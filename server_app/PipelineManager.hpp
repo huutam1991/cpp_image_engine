@@ -30,7 +30,7 @@ struct JobRequest
     std::string selected_frame = "all";
     std::size_t max_repairs = 24;
     std::size_t max_flux_calls = 0;
-    int fps = 24;
+    double fps = 0; // 0 = preserve all decoded source frames
     double threshold = 0.20;
     std::size_t max_frames = 24;
     int long_edge = 1024;

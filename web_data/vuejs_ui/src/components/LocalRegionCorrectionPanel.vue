@@ -519,7 +519,7 @@ onUnmounted(() =>
         </section>
         <section v-if="playback && reportMatches" class="panel">
             <div class="panel-heading"><h2>Before / After Playback</h2><button class="secondary small-button" @click="playback = false">Close player</button></div>
-            <FrameSequencePlayer :input-project="baseline" :output-project="previewProject" :initial-frame="reportFrame" :revision="revision" input-kind="output" first-label="Before" second-label="After" />
+            <FrameSequencePlayer :source-project="report?.input_project || input" :input-project="baseline" :output-project="previewProject" :initial-frame="reportFrame" :revision="revision" input-kind="output" first-label="Before" second-label="After" />
         </section>
     </div>
 </template>

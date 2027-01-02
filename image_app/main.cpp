@@ -78,7 +78,7 @@ int main(int argc, char** argv) try
         if (argc < 3 || argc > 5)
         {
             std::cerr << "Usage: " << argv[0]
-                      << " extract VIDEO [OUTPUT_DIR] [FPS]\n";
+                      << " extract VIDEO [OUTPUT_DIR] [FPS|source]\n";
             return 1;
         }
 
@@ -88,7 +88,17 @@ int main(int argc, char** argv) try
             ? fs::path(argv[3])
             : fs::path("/mnt/d/image_gen/input_image") / input_video.stem();
 
-        const int fps = argc > 4 ? std::stoi(argv[4]) : 24;
+        double fps = 0;
+        if (argc > 4 && std::string(argv[4]) != "source" && std::string(argv[4]) != "auto")
+        {
+            const std::string value = argv[4];
+            std::size_t used = 0;
+            fps = std::stod(value, &used);
+            if (used != value.size())
+            {
+                throw std::invalid_argument("Invalid FPS: " + value);
+            }
+        }
 
         return VideoFrameExtractor::extract(input_video, output_dir, fps);
     }

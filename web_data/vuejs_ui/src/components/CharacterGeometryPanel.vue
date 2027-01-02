@@ -219,7 +219,7 @@ onUnmounted(() => { disposed=true; clearInterval(timer); controller?.abort() })
                 </div>
                 <p v-if="compareError" class="small muted">{{ compareError }}</p>
                 <p v-if="compare" class="small">Same {{ compare.pairs }} pairs: {{ compare.before.toFixed(1) }} → {{ compare.after.toFixed(1) }}/100 ({{ (compare.after-compare.before).toFixed(1) }} score points)</p>
-                <FrameSequencePlayer v-if="playback" :input-project="report.baseline_project" :output-project="report.output_project" input-kind="output"
+                <FrameSequencePlayer v-if="playback" :source-project="report.input_project" :input-project="report.baseline_project" :output-project="report.output_project" input-kind="output"
                     :first-label="report.baseline_project" second-label="Character geometry" :initial-frame="frame" :revision="revision" />
                 <div class="analysis-table-wrap">
                     <table class="scene-table analysis-table">
