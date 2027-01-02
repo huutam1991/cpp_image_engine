@@ -241,9 +241,21 @@ std::vector<std::string> PipelineManager::make_command(const JobRequest& r) cons
 
         const std::string output = r.output.empty() ? r.project : r.output;
 
-        args.insert(args.end(), {"batch", workspace_path("input_image", r.project).string(),
-            workspace_path("output_image", output).string(),
-            std::to_string(r.max_frames), std::to_string(r.long_edge)});
+        const auto input_path = workspace_path("input_image", r.project).string();
+        const auto output_path = workspace_path("output_image", output).string();
+
+        if (r.batch_range)
+        {
+            validate_batch_frame_range(*r.batch_range);
+            args.insert(args.end(), {"batch_range", input_path, output_path,
+                std::to_string(r.batch_range->first), std::to_string(r.batch_range->last),
+                std::to_string(r.long_edge)});
+        }
+        else
+        {
+            args.insert(args.end(), {"batch", input_path, output_path,
+                std::to_string(r.max_frames), std::to_string(r.long_edge)});
+        }
 
         if (!r.prompt.empty())
         {
@@ -551,7 +563,7 @@ void PipelineManager::append_log(const std::shared_ptr<Job>& job, const std::str
 
     // The last matching progress record in the bounded log wins.
     static const std::regex scene_progress(R"(Scanned ([0-9]+)/([0-9]+) frames)");
-    static const std::regex batch_progress(R"(\[([0-9]+)/([0-9]+)\] )");
+    static const std::regex batch_progress(R"(Batch progress: ([0-9]+)/([0-9]+) frames)");
 
     if (info.stage == "batch")
     {
@@ -597,7 +609,7 @@ void PipelineManager::append_log(const std::shared_ptr<Job>& job, const std::str
         {
             const auto current = std::stoull((*it)[1].str());
             info.progress_total = std::stoull((*it)[2].str());
-            info.progress_current = info.stage == "batch" && current > 0 ? current - 1 : current;
+            info.progress_current = current;
         }
     }
 }

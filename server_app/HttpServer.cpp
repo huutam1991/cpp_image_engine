@@ -175,6 +175,16 @@ JobRequest parse_job(const std::string& text)
     job.fps = body.value("fps", 0.0);
     job.threshold = body.value("threshold", 0.20);
     job.max_frames = static_cast<std::size_t>(read_number(body, "max_frames", 24, 1000000));
+    if (job.stage == "batch" && (body.contains("first_frame") || body.contains("last_frame")))
+    {
+        if (!body.contains("first_frame") || !body.contains("last_frame"))
+        {
+            throw std::invalid_argument("Both first_frame and last_frame are required.");
+        }
+        job.batch_range = BatchFrameRange{
+            static_cast<std::size_t>(read_number(body, "first_frame", 0, 99999999)),
+            static_cast<std::size_t>(read_number(body, "last_frame", 0, 99999999))};
+    }
     job.long_edge = static_cast<int>(read_number(body, "long_edge", 1024, 2048));
 
     job.max_pairs = static_cast<std::size_t>(read_number(body, "max_pairs", 24, 50000));

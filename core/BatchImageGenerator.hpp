@@ -1,5 +1,7 @@
 #pragma once
 
+#include "BatchFrameRange.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -22,6 +24,13 @@ public:
         const std::filesystem::path& input_dir,
         const std::filesystem::path& output_dir,
         std::size_t max_frames,
+        int long_edge,
+        const std::string& prompt);
+
+    static int generate_range(
+        const std::filesystem::path& input_dir,
+        const std::filesystem::path& output_dir,
+        const BatchFrameRange& range,
         int long_edge,
         const std::string& prompt);
 };

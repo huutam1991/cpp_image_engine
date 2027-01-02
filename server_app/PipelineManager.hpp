@@ -1,6 +1,7 @@
 #pragma once
 
 #include "LocalRegionCorrectionEngine.hpp"
+#include "BatchFrameRange.hpp"
 #include "CharacterGeometryPolicy.hpp"
 
 #include <condition_variable>
@@ -33,6 +34,7 @@ struct JobRequest
     double fps = 0; // 0 = preserve all decoded source frames
     double threshold = 0.20;
     std::size_t max_frames = 24;
+    std::optional<BatchFrameRange> batch_range;
     int long_edge = 1024;
     std::size_t max_pairs = 24;
     int analysis_edge = 640;

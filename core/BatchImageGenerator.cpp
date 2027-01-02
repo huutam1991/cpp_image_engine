@@ -1,4 +1,5 @@
 #include "BatchImageGenerator.hpp"
+#include "BatchOutputPolicy.hpp"
 #include "SceneDetector.hpp"
 
 #include <stable-diffusion.h>
@@ -8,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -332,16 +334,13 @@ public:
 
 void write_png_atomic(const fs::path& path, const cv::Mat& image)
 {
-    // Rename only a successfully encoded PNG, so an interrupted frame can be retried.
-    const fs::path temporary = path.parent_path() /
-        (path.stem().string() + ".partial.png");
-
-    if (!cv::imwrite(temporary.string(), image, {cv::IMWRITE_PNG_COMPRESSION, 3}))
+    BatchOutputPolicy::replace_frame(path, [&](const fs::path& temporary)
     {
-        throw std::runtime_error("Cannot save frame: " + temporary.string());
-    }
-
-    fs::rename(temporary, path);
+        if (!cv::imwrite(temporary.string(), image, {cv::IMWRITE_PNG_COMPRESSION, 3}))
+        {
+            throw std::runtime_error("Cannot save frame: " + temporary.string());
+        }
+    });
 }
 
 std::string batch_settings(const fs::path& input_dir,
@@ -368,61 +367,6 @@ std::string batch_settings(const fs::path& input_dir,
     }
 
     return out.str();
-}
-
-void prepare_output(const fs::path& input_dir,
-                    const fs::path& output_dir,
-                    const std::string& settings)
-{
-    if (output_dir.empty())
-    {
-        throw std::invalid_argument("Output directory cannot be empty.");
-    }
-
-    fs::create_directories(output_dir);
-
-    if (fs::equivalent(input_dir, output_dir))
-    {
-        throw std::runtime_error("Input and output directories must be different.");
-    }
-
-    const fs::path config = output_dir / ".batch_config.txt";
-
-    if (fs::exists(config))
-    {
-        std::ifstream in(config);
-
-        if (!in)
-        {
-            throw std::runtime_error("Cannot read batch configuration.");
-        }
-
-        const std::string stored((std::istreambuf_iterator<char>(in)),
-                                 std::istreambuf_iterator<char>());
-
-        if (in.bad() || stored != settings)
-        {
-            throw std::runtime_error(
-                "Batch configuration differs. Use a new output directory.");
-        }
-
-        return;
-    }
-
-    if (!fs::is_empty(output_dir))
-    {
-        throw std::runtime_error(
-            "Output directory contains files without a batch configuration.");
-    }
-
-    std::ofstream out(config);
-    out << settings;
-    out.close();
-
-    if (!out)
-    {
-        throw std::runtime_error("Cannot write batch configuration.");
-    }
 }
 
 } // namespace
@@ -471,75 +415,86 @@ int BatchImageGenerator::generate_single(
     return 0;
 }
 
-int BatchImageGenerator::generate_batch(
+namespace
+{
+int generate_frames(
     const fs::path& input_dir, const fs::path& output_dir,
-    std::size_t max_frames, int long_edge, const std::string& prompt)
+    std::size_t max_frames, int long_edge, const std::string& prompt,
+    const std::optional<BatchFrameRange>& requested)
 {
     validate_long_edge(long_edge);
 
     const auto frames = SceneDetector::list_frames(input_dir);
+    const auto range = resolve_batch_frame_range(frames.size(), max_frames, requested);
+    const bool overwrite = requested.has_value();
     const auto scenes = SceneDetector::read_manifest(input_dir / "scenes.csv", frames.size());
 
-    const cv::Mat first = read_image(frames.front());
+    const cv::Mat first = read_image(frames[range.first]);
     const cv::Size size = aligned_size(first, long_edge);
-
     const auto settings = batch_settings(input_dir, frames.size(), long_edge,
                                          size, prompt, scenes);
 
-    prepare_output(input_dir, output_dir, settings);
-
-    const std::size_t limit = max_frames == 0
-        ? frames.size()
-        : std::min(max_frames, frames.size());
+    // Preflight selected destinations, without touching any unselected frames.
+    for (std::size_t i = range.first; i <= range.last; ++i)
+    {
+        const auto path = output_dir / frames[i].filename();
+        const auto status = fs::symlink_status(path);
+        if (status.type() != fs::file_type::not_found && !fs::is_regular_file(status))
+        {
+            throw std::runtime_error("Invalid output frame path: " + path.string());
+        }
+    }
+    const bool uniform_settings = BatchOutputPolicy::prepare(
+        input_dir, output_dir, settings, range, overwrite);
+    const auto limit = range.count();
 
     std::cout << "Batch: " << limit << "/" << frames.size() << " frames, "
               << scenes.size() << " scenes, " << size.width << "x" << size.height
-              << ", fixed seed " << SEED << '\n';
+              << ", fixed seed " << SEED << '\n'
+              << "Frame range: " << range.first << "-" << range.last
+              << (overwrite ? " (overwrite existing)" : " (resume missing frames)") << '\n';
 
-    // Lazily create the model context only when a missing frame needs generation.
     std::unique_ptr<GpuMonitor> monitor;
     std::unique_ptr<FluxImageGenerator> generator;
 
     std::size_t generated = 0;
     std::size_t skipped = 0;
+    std::size_t replaced = 0;
     const auto start = Clock::now();
 
     for (std::size_t scene_id = 0; scene_id < scenes.size(); ++scene_id)
     {
         const auto& scene = scenes[scene_id];
-
-        if (scene.first_frame >= limit)
+        const auto selected = intersect_batch_frame_ranges(range, {scene.first_frame, scene.last_frame});
+        if (!selected)
         {
-            break;
+            continue;
         }
 
-        std::cout << "Scene " << scene_id << ": frames " << scene.first_frame
-                  << "-" << scene.last_frame << '\n';
+        std::cout << "Scene " << scene_id << ": frames " << selected->first
+                  << "-" << selected->last << '\n';
 
-        for (std::size_t i = scene.first_frame; i <= scene.last_frame && i < limit; ++i)
+        for (std::size_t i = selected->first; i <= selected->last; ++i)
         {
             const fs::path output = output_dir / frames[i].filename();
-
-            if (fs::exists(output))
+            const bool exists = fs::exists(output);
+            if (exists && !overwrite)
             {
                 const cv::Mat existing = read_image(output);
-
                 if (existing.cols != size.width || existing.rows != size.height)
                 {
                     throw std::runtime_error("Invalid existing frame: " + output.string());
                 }
-
                 ++skipped;
-                std::cout << "[Cache Hit] " << output.filename() << '\n';
+                std::cout << "[Cache Hit] " << output.filename() << '\n'
+                          << "Batch progress: " << generated + skipped << "/" << limit << " frames\n";
                 continue;
             }
 
-            const cv::Mat source = i == 0 ? first : read_image(frames[i]);
-
+            const cv::Mat source = i == range.first ? first : read_image(frames[i]);
             if (source.cols != first.cols || source.rows != first.rows)
             {
-                throw std::runtime_error("Input frame dimensions changed: " +
-                                         frames[i].string());
+                throw std::runtime_error("Input frame dimensions changed: " + frames[i].string());
             }
 
             if (!generator)
@@ -548,11 +503,9 @@ int BatchImageGenerator::generate_batch(
                 generator = std::make_unique<FluxImageGenerator>(prompt, long_edge);
             }
 
-            std::cout << '[' << i + 1 << '/' << limit << "] "
-                      << frames[i].filename() << '\n';
-
+            std::cout << '[' << (i - range.first + 1) << '/' << limit << "] "
+                      << frames[i].filename() << (exists ? " (regenerate)" : "") << '\n';
             const cv::Mat image = generator->generate(source);
-
             if (image.cols != size.width || image.rows != size.height)
             {
                 throw std::runtime_error("Unexpected generated frame dimensions.");
@@ -560,7 +513,12 @@ int BatchImageGenerator::generate_batch(
 
             write_png_atomic(output, image);
             ++generated;
-            std::cout << "Saved: " << output << '\n' << std::flush;
+            if (exists)
+            {
+                ++replaced;
+            }
+            std::cout << "Saved: " << output << '\n'
+                      << "Batch progress: " << generated + skipped << "/" << limit << " frames\n" << std::flush;
         }
     }
 
@@ -568,9 +526,28 @@ int BatchImageGenerator::generate_batch(
     {
         monitor->report();
     }
+    if (uniform_settings && overwrite)
+    {
+        BatchOutputPolicy::record_settings(output_dir, settings);
+    }
 
-    std::cout << "Batch complete: " << generated << " generated, "
-              << skipped << " skipped, " << elapsed(start) << " s\n";
+    std::cout << "Batch complete: " << generated << " generated (" << replaced
+              << " overwritten), " << skipped << " skipped, " << elapsed(start) << " s\n";
 
     return 0;
+}
+}
+
+int BatchImageGenerator::generate_batch(
+    const fs::path& input_dir, const fs::path& output_dir,
+    std::size_t max_frames, int long_edge, const std::string& prompt)
+{
+    return generate_frames(input_dir, output_dir, max_frames, long_edge, prompt, std::nullopt);
+}
+
+int BatchImageGenerator::generate_range(
+    const fs::path& input_dir, const fs::path& output_dir,
+    const BatchFrameRange& range, int long_edge, const std::string& prompt)
+{
+    return generate_frames(input_dir, output_dir, 0, long_edge, prompt, range);
 }

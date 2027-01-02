@@ -18,7 +18,9 @@ const form = reactive({
     project: '',
     threshold: 0.15,
     output: '',
-    max_frames: 24,
+    customOutput: '',
+    first_frame: 0,
+    last_frame: 23,
     long_edge: 1024,
     prompt: '',
 })
@@ -93,19 +95,85 @@ function resetFps()
     useSource.value = true
     form.fps = sourceRate.value ? Number(sourceRate.value.fps.toFixed(6)) : ''
 }
+const NEW_FOLDER = '$new'
+const outputFolders = computed(() => [...new Set([
+    form.project, ...props.workspace.output_projects,
+].filter(Boolean))])
+const outputFolder = computed(() => form.output === NEW_FOLDER ? form.customOutput : form.output)
+const frameCount = ref(null)
+const frameCountPending = ref(false)
+const frameCountError = ref('')
+let rangeController
+let rangeEpoch = 0
+let rangeProject = ''
+
 onUnmounted(() =>
 {
     ++probeEpoch
     probeController?.abort()
+    ++rangeEpoch
+    rangeController?.abort()
 })
 
-watch(() => form.project, (project, old) =>
+watch(() => form.project, (project) =>
 {
-    if (!form.output || form.output === old)
+    form.output = project
+    form.customOutput = ''
+    form.first_frame = 0
+    form.last_frame = 23
+    rangeProject = ''
+    frameCount.value = null
+}, { immediate: true })
+
+watch([stage, () => form.project], async ([step, project]) =>
+{
+    rangeController?.abort()
+    const epoch = ++rangeEpoch
+    frameCountPending.value = false
+    frameCountError.value = ''
+    if (step !== 'batch' || !project) return
+
+    frameCountPending.value = true
+    const controller = new AbortController()
+    rangeController = controller
+    try
     {
-        form.output = project
+        const info = await api.frames('input', project, 0, 1, controller.signal)
+        if (epoch !== rangeEpoch) return
+        if (!Number.isSafeInteger(info.total) || info.total < 0)
+        {
+            throw new Error('Invalid source frame count.')
+        }
+        frameCount.value = info.total
+        if (rangeProject !== project)
+        {
+            form.first_frame = 0
+            form.last_frame = Math.max(0, Math.min(23, info.total - 1))
+            rangeProject = project
+        }
     }
-})
+    catch (err)
+    {
+        if (epoch === rangeEpoch && err.name !== 'AbortError')
+        {
+            frameCount.value = null
+            frameCountError.value = err.message || 'Could not load source frame count.'
+        }
+    }
+    finally
+    {
+        if (epoch === rangeEpoch) frameCountPending.value = false
+    }
+}, { immediate: true })
+
+function selectAllFrames()
+{
+    if (frameCount.value > 0)
+    {
+        form.first_frame = 0
+        form.last_frame = frameCount.value - 1
+    }
+}
 
 const validName = (value) => /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,179}$/.test(value)
 const validInt = (value, low, high) => Number.isInteger(value) && value >= low && value <= high
@@ -134,8 +202,13 @@ const validation = computed(() =>
             ? '' : 'Threshold must be greater than 0 and at most 1.'
     }
 
-    if (!validName(form.output)) return 'Enter a valid output folder.'
-    if (!validInt(form.max_frames, 0, 1000000)) return 'Frame limit must be 0–1,000,000.'
+    if (!validName(outputFolder.value)) return 'Enter a valid output folder.'
+    if (frameCountPending.value) return 'Loading source frame count…'
+    if (frameCountError.value) return frameCountError.value
+    if (!frameCount.value) return 'No source frames available.'
+    const last = Math.min(frameCount.value - 1, 99999999)
+    if (!validInt(form.first_frame, 0, last) || !validInt(form.last_frame, form.first_frame, last))
+        return 'Choose a valid inclusive frame range (0–' + last + ').'
     if (!validInt(form.long_edge, 128, 2048) || form.long_edge % 32 !== 0) return 'Long edge must be a multiple of 32 between 128 and 2048.'
     if (new TextEncoder().encode(form.prompt).length > 16000) return 'Prompt is too long (16,000 UTF-8 bytes maximum).'
     return ''
@@ -166,8 +239,9 @@ function submit()
     {
         Object.assign(body, {
             project: form.project,
-            output: form.output,
-            max_frames: form.max_frames,
+            output: outputFolder.value,
+            first_frame: form.first_frame,
+            last_frame: form.last_frame,
             long_edge: form.long_edge,
             prompt: form.prompt,
         })
@@ -244,18 +318,44 @@ function submit()
                     <p class="field-note">Lower thresholds detect more cuts. Results are saved to scenes.csv.</p>
                 </template>
                 <template v-else>
-                    <label>Output frame folder <input v-model.trim="form.output" required placeholder="video_1_anime" /></label>
+                    <label>Output frame folder
+                        <select v-model="form.output" aria-label="Output frame folder" required>
+                            <option disabled value="">Choose output folder</option>
+                            <option v-for="folder in outputFolders" :key="folder" :value="folder">
+                                {{ folder }}{{ folder === form.project && !workspace.output_projects.includes(folder) ? ' (new)' : '' }}
+                            </option>
+                            <option :value="NEW_FOLDER">Create new folder…</option>
+                        </select>
+                    </label>
+                    <label v-if="form.output === NEW_FOLDER">New output folder
+                        <input v-model.trim="form.customOutput" required maxlength="180" placeholder="video_1_anime" />
+                    </label>
                     <div class="form-row">
-                        <label>Max frames <input v-model.number="form.max_frames" required type="number" min="0" max="1000000" step="1" /></label>
-                        <label>Long edge (pixels)
-                            <input v-model.number="form.long_edge" required type="number" min="128" max="2048" step="32" />
+                        <label>First frame
+                            <input v-model.number="form.first_frame" required type="number" min="0"
+                                :max="frameCount > 0 ? frameCount - 1 : undefined" step="1" />
+                        </label>
+                        <label>Last frame (inclusive)
+                            <input v-model.number="form.last_frame" required type="number" :min="form.first_frame || 0"
+                                :max="frameCount > 0 ? frameCount - 1 : undefined" step="1" />
                         </label>
                     </div>
-                    <p class="field-note">0 = all frames. Use 1024 for testing or 1920 for HD; exact dimensions depend on model alignment and source aspect ratio.</p>
+                    <div class="fps-note">
+                        <span class="field-note" role="status">
+                            <template v-if="frameCountPending">Loading source frames…</template>
+                            <template v-else-if="frameCount > 0">Available: 0–{{ frameCount - 1 }}<template v-if="validInt(form.first_frame, 0, frameCount - 1) && validInt(form.last_frame, form.first_frame, frameCount - 1)"> · {{ form.last_frame - form.first_frame + 1 }} selected</template></template>
+                            <template v-else>{{ frameCountError || 'No source frames available.' }}</template>
+                        </span>
+                        <button type="button" class="text-button" :disabled="!frameCount || frameCountPending" @click="selectAllFrames">All frames</button>
+                    </div>
+                    <label>Long edge (pixels)
+                        <input v-model.number="form.long_edge" required type="number" min="128" max="2048" step="32" />
+                    </label>
+                    <p class="field-note">Use 1024 for testing or 1920 for HD; exact dimensions depend on model alignment and source aspect ratio.</p>
                     <label>Prompt
                         <textarea v-model="form.prompt" rows="4" maxlength="16000" placeholder="Leave blank to use the C++ engine’s default cartoon prompt." />
                     </label>
-                    <p v-if="workspace.output_projects.includes(form.output)" class="field-note warning">This output folder already exists. Use a new folder when changing generation settings.</p>
+                    <p :class="['field-note', { warning: workspace.output_projects.includes(outputFolder) }]">Existing frames in the selected range will be regenerated and overwritten. Frames outside the range stay unchanged.<template v-if="workspace.output_projects.includes(outputFolder)"> Keep the same source and resolution for consistent playback; rerun any previous consistency analysis after changes.</template></p>
                 </template>
             </template>
             <div class="form-footer">

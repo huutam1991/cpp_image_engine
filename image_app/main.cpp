@@ -132,6 +132,21 @@ int main(int argc, char** argv) try
                                                    max_frames, long_edge, prompt);
     }
 
+    if (argc >= 2 && std::string(argv[1]) == "batch_range")
+    {
+        if (argc < 7 || argc > 8)
+        {
+            std::cerr << "Usage: " << argv[0]
+                      << " batch_range INPUT_DIR OUTPUT_DIR FIRST_FRAME LAST_FRAME LONG_EDGE [PROMPT]\n";
+            return 1;
+        }
+
+        const BatchFrameRange range{parse_count(argv[4]), parse_count(argv[5])};
+        const int long_edge = std::stoi(argv[6]);
+        const std::string prompt = argc > 7 ? argv[7] : BatchImageGenerator::default_prompt();
+        return BatchImageGenerator::generate_range(argv[2], argv[3], range, long_edge, prompt);
+    }
+
     if (argc >= 2 && std::string(argv[1]) == "consistency")
     {
         if (argc < 4 || argc > 8)
