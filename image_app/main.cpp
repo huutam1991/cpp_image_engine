@@ -5,6 +5,7 @@
 #include "AdaptiveImageGenerator.hpp"
 #include "AdaptiveKeyframeEngine.hpp"
 #include "ForegroundBackgroundEngine.hpp"
+#include "CharacterGeometryEngine.hpp"
 #include "HttpServer.hpp"
 #include "TemporalConsistencyEngine.hpp"
 #include "FrameCorrectionEngine.hpp"
@@ -213,6 +214,29 @@ int main(int argc, char** argv) try
             argc > 9 ? parse_count(argv[9]) : 8,
             argc > 10 ? argv[10] : "",
             argc > 11 ? argv[11] : "raft", settings);
+    }
+
+    if (argc >= 2 && std::string(argv[1]) == "geometry")
+    {
+        if (argc < 5 || argc > 12)
+        {
+            std::cerr << "Usage: " << argv[0]
+                << " geometry INPUT BASELINE OUTPUT [MAX_FRAMES] [ANALYSIS_EDGE] [CONFIDENCE] [MIN_CHANGE] [MAX_SCALE_CHANGE] [WINDOW] [SILHOUETTE_0_OR_1]\n";
+            return 1;
+        }
+        GeometrySettings settings;
+        settings.confidence = argc > 7 ? std::stod(argv[7]) : 0.65;
+        settings.min_change = argc > 8 ? std::stod(argv[8]) : 0.04;
+        settings.max_scale_change = argc > 9 ? std::stod(argv[9]) : 0.15;
+        settings.window = argc > 10 ? std::stoi(argv[10]) : 4;
+        const std::string silhouette = argc > 11 ? argv[11] : "1";
+        if (silhouette != "0" && silhouette != "1")
+        {
+            throw std::invalid_argument("Silhouette must be 0 or 1.");
+        }
+        settings.silhouette = silhouette == "1";
+        return CharacterGeometryEngine::run(argv[2], argv[3], argv[4],
+            argc > 5 ? parse_count(argv[5]) : 24, argc > 6 ? std::stoi(argv[6]) : 640, settings);
     }
 
     if (argc >= 2 && std::string(argv[1]) == "local_scan")

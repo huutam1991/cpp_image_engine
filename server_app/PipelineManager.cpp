@@ -315,6 +315,26 @@ std::vector<std::string> PipelineManager::make_command(const JobRequest& r) cons
                 std::to_string(r.foreground_guard), r.reuse_refresh ? "1" : "0"});
         }
     }
+    else if (r.stage == "geometry")
+    {
+        CharacterGeometryPolicy::validate(r.geometry);
+        if (r.max_frames > 50000 || r.analysis_edge < 320 || r.analysis_edge > 768)
+        {
+            throw std::invalid_argument("Invalid character geometry frame or analysis settings.");
+        }
+        const auto input = workspace_path("input_image", r.project);
+        const auto baseline = workspace_path("output_image", r.baseline);
+        const auto output = workspace_path("output_image", r.output);
+        if (!fs::is_directory(input) || !fs::is_directory(baseline) || fs::exists(output))
+        {
+            throw std::invalid_argument("Choose existing source and baseline and a NEW geometry output.");
+        }
+        args.insert(args.end(), {"geometry", input.string(), baseline.string(), output.string(),
+            std::to_string(r.max_frames), std::to_string(r.analysis_edge),
+            std::to_string(r.geometry.confidence), std::to_string(r.geometry.min_change),
+            std::to_string(r.geometry.max_scale_change), std::to_string(r.geometry.window),
+            r.geometry.silhouette ? "1" : "0"});
+    }
     else if (r.stage == "local_scan" || r.stage == "local_repair")
     {
         if (r.analysis_edge < 160 || r.analysis_edge > 1280 || r.max_frames > 50000 ||
@@ -552,7 +572,9 @@ void PipelineManager::append_log(const std::shared_ptr<Job>& job, const std::str
     static const std::regex propagation_progress(R"(Propagated ([0-9]+)/([0-9]+) frames)");
     static const std::regex local_scan_progress(R"(Local scan ([0-9]+)/([0-9]+) frames)");
     static const std::regex local_repair_progress(R"(Local repair ([0-9]+)/([0-9]+) frames)");
-    const auto* pattern = info.stage == "local_scan" ? &local_scan_progress :
+    static const std::regex geometry_progress(R"(Geometry ([0-9]+)/([0-9]+) steps)");
+    const auto* pattern = info.stage == "geometry" ? &geometry_progress :
+                          info.stage == "local_scan" ? &local_scan_progress :
                           info.stage == "local_repair" ? &local_repair_progress :
                           (info.stage == "propagate" || info.stage == "adaptive" || info.stage == "segmentation") ? &propagation_progress :
                           info.stage == "scene" ? &scene_progress :

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "LocalRegionCorrectionEngine.hpp"
+#include "CharacterGeometryPolicy.hpp"
 
 #include <condition_variable>
 #include <cstddef>
@@ -47,6 +48,7 @@ struct JobRequest
     int foreground_guard = 8;
     bool reuse_refresh = true;
     bool save_diagnostics = true;
+    GeometrySettings geometry;
 };
 
 struct JobSnapshot

@@ -458,6 +458,18 @@ install_segmentation_if_missing() {
     fi
 }
 
+install_pose_if_missing() {
+    local motion="$DEP_DIR/motion"
+    local venv="$motion/venv/bin/python"
+    if "$venv" "$SCRIPT_DIR/tools/pose_worker.py" --device cpu --cache "$motion/torch_cache" --check; then
+        echo "[✔] Keypoint R-CNN checkpoint is already installed."
+    else
+        echo "[Installing] Keypoint R-CNN CPU checkpoint (only if missing or invalid)"
+        "$venv" "$SCRIPT_DIR/tools/pose_worker.py" --device cpu --cache "$motion/torch_cache" --install
+        echo "[✔] Keypoint R-CNN is ready."
+    fi
+}
+
 install_dependency_packages
 install_yt_dlp_if_missing
 install_js_runtime_if_missing
@@ -468,6 +480,7 @@ install_nlohmann_json_if_missing
 install_ebsynth_if_missing
 install_raft_if_missing
 install_segmentation_if_missing
+install_pose_if_missing
 
 echo
 echo "All image generation, video processing, motion and web server dependencies are ready."

@@ -6,6 +6,7 @@ import FrameBrowser from './components/FrameBrowser.vue'
 import ConsistencyPanel from './components/ConsistencyPanel.vue'
 import CorrectionPanel from './components/CorrectionPanel.vue'
 import PropagationPanel from './components/PropagationPanel.vue'
+import CharacterGeometryPanel from './components/CharacterGeometryPanel.vue'
 import ForegroundBackgroundPanel from './components/ForegroundBackgroundPanel.vue'
 import AdaptiveKeyframePanel from './components/AdaptiveKeyframePanel.vue'
 import LocalRegionCorrectionPanel from './components/LocalRegionCorrectionPanel.vue'
@@ -14,6 +15,7 @@ import { activeState } from './workflow.js'
 
 const view = ref('pipeline')
 const viewInfo = {
+    geometry: { breadcrumb: 'Character geometry', title: 'Character Geometry Stabilization', description: 'Correct artificial scale and position drift while preserving reliable background.' },
     segmentation: { breadcrumb: 'Foreground / background', title: 'Foreground/Background Segmentation', description: 'Protect moving silhouettes and stabilize reliable background regions.' },
     local: { breadcrumb: 'Local correction', title: 'Local Region Correction', description: 'Find suspicious regions, approve local repairs and compare before / after.' },
     adaptive: { breadcrumb: 'Adaptive keyframes', title: 'Adaptive Keyframe Generation', description: 'Refresh anchors when motion becomes unreliable, with a strict FLUX budget.' },
@@ -224,6 +226,7 @@ onUnmounted(() =>
                 <button :class="{ current: view === 'propagation' }" @click="view = 'propagation'"><span class="nav-icon" aria-hidden="true">⇢</span> Keyframe propagation</button>
                 <button :class="{ current: view === 'adaptive' }" @click="view = 'adaptive'"><span class="nav-icon" aria-hidden="true">◇</span> Adaptive keyframes</button>
                 <button :class="{ current: view === 'segmentation' }" @click="view = 'segmentation'"><span class="nav-icon" aria-hidden="true">◩</span> Foreground / background</button>
+                <button :class="{ current: view === 'geometry' }" @click="view = 'geometry'"><span class="nav-icon" aria-hidden="true">◎</span> Character geometry</button>
                 <button :class="{ current: view === 'local' }" @click="view = 'local'"><span class="nav-icon" aria-hidden="true">⌖</span> Local region correction</button>
             </nav>
             <div class="sidebar-bottom">
@@ -275,6 +278,9 @@ onUnmounted(() =>
                     :submitting="submitting" :cancelling="cancelling" :jobs="jobs" :detail="detail"
                     @submit="submit" @select="selectJob" @cancel="cancel" @inspect="openConsistency" />
                 <ForegroundBackgroundPanel v-if="view === 'segmentation'" :workspace="workspace" :connected="connected"
+                    :submitting="submitting" :cancelling="cancelling" :jobs="jobs" :detail="detail"
+                    @submit="submit" @select="selectJob" @cancel="cancel" @inspect="openConsistency" />
+                <CharacterGeometryPanel v-if="view === 'geometry'" :workspace="workspace" :connected="connected"
                     :submitting="submitting" :cancelling="cancelling" :jobs="jobs" :detail="detail"
                     @submit="submit" @select="selectJob" @cancel="cancel" @inspect="openConsistency" />
                 <LocalRegionCorrectionPanel v-if="view === 'local'" :workspace="workspace" :connected="connected"

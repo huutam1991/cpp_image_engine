@@ -6,6 +6,7 @@
 #include "AdaptiveImageGenerator.hpp"
 #include "AdaptiveKeyframeEngine.hpp"
 #include "ForegroundBackgroundEngine.hpp"
+#include "CharacterGeometryEngine.hpp"
 #include "LocalRegionCorrectionEngine.hpp"
 
 #include <httplib.h>
@@ -185,6 +186,11 @@ JobRequest parse_job(const std::string& text)
     job.foreground_guard = static_cast<int>(read_number(body, "foreground_guard", 8, 32));
     job.reuse_refresh = body.value("reuse_refresh", true);
     job.save_diagnostics = body.value("save_diagnostics", true);
+    job.geometry.confidence = body.value("geometry_confidence", 0.65);
+    job.geometry.min_change = body.value("geometry_min_change", 0.04);
+    job.geometry.max_scale_change = body.value("geometry_max_scale_change", 0.15);
+    job.geometry.window = static_cast<int>(read_number(body, "geometry_window", 4, 12));
+    job.geometry.silhouette = body.value("geometry_silhouette", true);
     job.baseline = body.value("baseline", std::string{});
     job.selected_frame = body.value("selected_frame", std::string{"all"});
     job.max_repairs = static_cast<std::size_t>(read_number(body, "max_repairs", 24, 50000));
@@ -624,11 +630,12 @@ int HttpServer::run(int port, const fs::path& executable,
             res.set_content(read_file(path, 32 * 1024 * 1024), "image/png");
         });
 
-    server.Get(R"(/api/(propagation|adaptive|segmentation)/([A-Za-z0-9_.-]+))",
+    server.Get(R"(/api/(propagation|adaptive|segmentation|geometry)/([A-Za-z0-9_.-]+))",
         [&](const httplib::Request& req, httplib::Response& res)
         {
             const auto output = pipeline.workspace_path("output_image", req.matches[2].str());
-            const auto path = req.matches[1].str() == "segmentation" ?
+            const auto path = req.matches[1].str() == "geometry" ?
+                CharacterGeometryEngine::report_path(output) : req.matches[1].str() == "segmentation" ?
                 ForegroundBackgroundEngine::report_path(output) : req.matches[1].str() == "adaptive" ?
                 AdaptiveKeyframeEngine::report_path(output) : AdaptiveImageGenerator::report_path(output);
 

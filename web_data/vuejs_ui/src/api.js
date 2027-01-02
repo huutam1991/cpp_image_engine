@@ -57,6 +57,8 @@ export const api = {
         request('/consistency/' + name(input) + '/' + name(output) + '?offset=' + offset + '&limit=' + limit + '&filter=' + name(filter), 'GET', undefined, signal),
     propagation: (output, offset = 0, limit = 25, signal) =>
         request('/propagation/' + name(output) + '?offset=' + offset + '&limit=' + limit, 'GET', undefined, signal),
+    geometry: (output, offset = 0, limit = 25, signal) =>
+        request('/geometry/' + name(output) + '?offset=' + offset + '&limit=' + limit, 'GET', undefined, signal),
     segmentation: (output, offset = 0, limit = 25, signal) =>
         request('/segmentation/' + name(output) + '?offset=' + offset + '&limit=' + limit, 'GET', undefined, signal),
     segmentationMask: (output, frame) => '/api/segmentation/' + name(output) + '/mask/' + name(frame),

@@ -331,7 +331,7 @@ std::string resolve_prompt(const fs::path& baseline, const std::string& override
     {
         return override_prompt;
     }
-    for (const auto* name : {".segmentation", ".adaptive", ".propagation"})
+    for (const auto* name : {".geometry", ".segmentation", ".adaptive", ".propagation"})
     {
         const auto dir = baseline / name;
         no_link(dir);
