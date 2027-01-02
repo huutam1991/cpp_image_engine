@@ -12,7 +12,7 @@ git pull
 ./run_bash.sh serve
 ```
 
-The committed Vue dist already contains the Adaptive keyframes menu. Open it and use a NEW output directory.
+The committed Vue dist already contains the Adaptive keyframes menu. Open it and use a new output directory (recommended), or select an existing output from this feature and an explicit first/last frame range to continue generation. Existing frames within the selected range are replaced; other frames remain untouched. Match the original source project and existing output resolution. The first frame of each selected range starts a new anchor, and consistency is rechecked over all matched frames. The report keeps earlier rows outside the selected range while its counters describe the latest run.
 
 Suggested first experiment: 24 frames, RAFT, fresh scene anchors, 1024 new anchor long edge, 640 analysis edge, 93% coverage threshold, 8 maximum new FLUX calls, 3/8 min/max anchor gap, 12% local risk threshold, 6 px motion threshold, preserve background enabled. A donor project can optionally reuse existing scene-start anchors instead; interior refreshes always generate a new FLUX keyframe.
 

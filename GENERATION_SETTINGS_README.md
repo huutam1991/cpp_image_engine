@@ -51,3 +51,17 @@ g++ -std=c++23 -O2 -pthread -Icore -Iserver_app \
   core/CharacterGeometryPolicy.cpp -o /tmp/test_generation_cooldown
 /tmp/test_generation_cooldown "$(mktemp -d)"
 ```
+
+## Continue an existing propagation project
+
+Generate into a new folder by default, or select the same output folder in
+Keyframe propagation, Adaptive keyframes, or Foreground/background. Set an
+explicit inclusive frame range. The worker atomically replaces the PNGs in
+that range, leaving all other PNGs unchanged (including after cancellation).
+The same generation feature, source project and existing long edge are required;
+the source/donor folder cannot be the output. Every selected range still begins
+with an anchor, so continuity at the join should be visually reviewed.
+Latest-run counters describe the current range; the report table retains valid
+rows outside that range, and consistency is recomputed across the entire
+matched project. If interrupted, selected frames without current report rows
+may still be present, but old consistency results are invalidated.

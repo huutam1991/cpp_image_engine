@@ -97,3 +97,44 @@ with tempfile.TemporaryDirectory(prefix="propagation_test_") as directory:
     assert run.stdout.count("Cooldown complete; resuming.") == 3
     assert snapshot(source, baseline) == before
     print("PASS: nonzero inclusive range, original scene IDs and three timed breaks")
+
+    # Continue a partially generated output, then overlap part of the earlier
+    # ranges. Only the selected files and report rows may change.
+    def run_range(command, target, first, last, feature):
+        args = command.copy()
+        args[4] = str(target)
+        env = dict(os.environ, SD_FIRST_FRAME=str(first), SD_LAST_FRAME=str(last),
+                   SD_COOLDOWN_EVERY_FRAMES="0", SD_COOLDOWN_SECONDS="0")
+        subprocess.run(args, env=env, check=True)
+        return json.loads((target / f".{feature}/report.json").read_text())
+
+    for command, feature in ((cmd, "propagation"),
+                             ([str(binary), "adaptive", str(source), str(baseline), str(output),
+                               "24", "320", "320", "0.93", "0", "", "farneback"], "adaptive")):
+        target = root / f"continue_{feature}"
+        run_range(command, target, 0, 5, feature)
+        earlier = snapshot(target)
+        report = run_range(command, target, 6, 15, feature)
+        assert report["processed_frames"] == 10 and report["complete"]
+        assert [r["frame"] for r in report["retained_rows"]] == list(range(6))
+        assert all(snapshot(target)[p] == digest for p, digest in earlier.items())
+        assert report["consistency"]["matched_frames"] == 16
+        before_repair = snapshot(target)
+        report = run_range(command, target, 3, 8, feature)
+        assert [r["frame"] for r in report["rows"]] == list(range(3, 9))
+        assert [r["frame"] for r in report["retained_rows"]] == [0,1,2,9,10,11,12,13,14,15]
+        assert report["consistency"]["matched_frames"] == 16
+        assert decode(target / filename(3)) == decode(baseline / filename(3))
+        assert snapshot(target)[str(target / filename(3))] != before_repair[str(target / filename(3))]
+        assert all(snapshot(target)[p] == digest for p, digest in before_repair.items()
+                   if not 3 <= int(Path(p).stem[6:]) <= 8)
+        assert sorted(p.name for p in target.glob("frame_*.png")) == [filename(i) for i in range(16)]
+        assert snapshot(source, baseline) == before
+        wrong_size = command.copy()
+        wrong_size[6] = "640"
+        before_rejected = snapshot(target)
+        wrong_size[4] = str(target)
+        env = dict(os.environ, SD_FIRST_FRAME="16", SD_LAST_FRAME="17")
+        assert subprocess.run(wrong_size, env=env).returncode != 0
+        assert snapshot(target) == before_rejected
+        print(f"PASS: {feature} append, overlapping overwrite, preserved hashes, merged report, complete recheck and resolution guard")

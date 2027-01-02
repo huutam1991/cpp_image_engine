@@ -1,5 +1,6 @@
 #include "PipelineManager.hpp"
 #include "AdaptiveKeyframeDefaults.hpp"
+#include "PropagationOutputPolicy.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -321,11 +322,7 @@ std::vector<std::string> PipelineManager::make_command(const JobRequest& r) cons
         const auto output = workspace_path("output_image", r.output);
         const auto baseline = r.baseline.empty() ? fs::path("-") :
             workspace_path("output_image", r.baseline);
-        if (!fs::is_directory(input) || fs::exists(output) ||
-            (!r.baseline.empty() && !fs::is_directory(baseline)))
-        {
-            throw std::invalid_argument("Choose existing source/keyframes and a NEW output project.");
-        }
+        PropagationOutputPolicy::validate_target(input, baseline, output, r.batch_range.has_value());
         args.insert(args.end(), {r.stage, input.string(), baseline.string(), output.string(),
             std::to_string(r.max_frames), std::to_string(r.long_edge),
             std::to_string(r.analysis_edge), std::to_string(r.propagation_coverage),

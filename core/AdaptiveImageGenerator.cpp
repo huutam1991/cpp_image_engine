@@ -6,6 +6,8 @@
 #include "BatchImageGenerator.hpp"
 #include "SamplingSettings.hpp"
 #include "GenerationWorkSettings.hpp"
+#include "BatchOutputPolicy.hpp"
+#include "PropagationOutputPolicy.hpp"
 #include "SceneDetector.hpp"
 #include "TemporalConsistencyEngine.hpp"
 #include "EbSynthEngine.hpp"
@@ -21,6 +23,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <map>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
@@ -88,14 +91,15 @@ cv::Mat resize_source(const cv::Mat& raw, cv::Size size)
     return resized;
 }
 
-void save_png(const fs::path& path, const cv::Mat& image, const fs::path& work)
+void save_png(const fs::path& path, const cv::Mat& image)
 {
-    const auto temp = work / "frame.tmp.png";
-    if (!cv::imwrite(temp.string(), image, {cv::IMWRITE_PNG_COMPRESSION, 3}))
+    BatchOutputPolicy::replace_frame(path, [&](const fs::path& temp)
     {
-        throw std::runtime_error("Cannot save frame: " + path.string());
-    }
-    fs::rename(temp, path);
+        if (!cv::imwrite(temp.string(), image, {cv::IMWRITE_PNG_COMPRESSION, 3}))
+        {
+            throw std::runtime_error("Cannot save frame: " + path.string());
+        }
+    });
 }
 
 void update_count(Json& report, const char* key)
@@ -161,22 +165,10 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
             throw std::invalid_argument("Keyframe project does not exist.");
         }
     }
-    if (!fs::is_directory(input) || fs::exists(output))
-    {
-        throw std::invalid_argument("Choose an existing input and a NEW output directory.");
-    }
-    // Reject outputs nested in either input project.
+    const auto requested_range = GenerationWorkSettings::range_from_environment();
+    PropagationOutputPolicy::validate_target(input, baseline, output, requested_range.has_value());
     const auto target = fs::weakly_canonical(output);
     const auto source = fs::canonical(input);
-    const auto target_string = target.generic_string() + "/";
-    const auto nested = [&](const fs::path& root)
-    {
-        return target_string.starts_with(fs::canonical(root).generic_string() + "/");
-    };
-    if (nested(source) || (reuse && nested(baseline)))
-    {
-        throw std::invalid_argument("Output must be outside source and keyframe projects.");
-    }
 
     // Read provenance when the original batch metadata is available.
     std::string actual_prompt = prompt;
@@ -240,12 +232,79 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
         throw std::runtime_error("Extract frames and run scene detection first.");
     }
     const auto scenes = SceneDetector::read_manifest(input / "scenes.csv", frames.size());
-    const auto range = resolve_batch_frame_range(frames.size(), max_frames, GenerationWorkSettings::range_from_environment());
+    const auto range = resolve_batch_frame_range(frames.size(), max_frames, requested_range);
     const auto count = range.count();
     const auto cooldown = GenerationWorkSettings::CooldownSettings::from_environment();
+    const auto sampling_steps = SamplingSettings::from_environment();
     if (count > 50000)
     {
         throw std::runtime_error("Limit one propagation run to 50,000 frames.");
+    }
+
+    const auto path = report_path(output, adaptive != nullptr, segmentation != nullptr);
+    const auto work = path.parent_path();
+    PropagationOutputPolicy::require_directory_or_missing(work);
+    PropagationOutputPolicy::require_regular_or_missing(path);
+    if (segmentation)
+    {
+        PropagationOutputPolicy::require_directory_or_missing(work / "masks");
+    }
+    const auto existing = PropagationOutputPolicy::inspect_frames(output, frames.size());
+    cv::Size existing_size;
+    if (existing)
+    {
+        if (!regular(path))
+        {
+            throw std::invalid_argument("Existing frames need a report from this generation feature; choose another output folder.");
+        }
+        existing_size = cv::Size(existing->width, existing->height);
+        if (long_edge != std::max(existing_size.width, existing_size.height))
+        {
+            throw std::invalid_argument("Existing output uses long edge " +
+                std::to_string(std::max(existing_size.width, existing_size.height)) +
+                ". Match its resolution or choose a new folder.");
+        }
+    }
+    // A project may have been generated in several ranges. Keep valid rows for
+    // untouched frames, without carrying stale rows from the range being redrawn.
+    Json retained_rows = Json::array();
+    if (regular(path))
+    {
+        std::ifstream previous(path);
+        const auto prior = Json::parse(previous);
+        if (prior.at("input_project").get<std::string>() != source.filename().string() ||
+            (prior.contains("source_frames") && prior.at("source_frames").get<std::size_t>() != frames.size()))
+        {
+            throw std::invalid_argument("Existing output belongs to another source project or frame inventory.");
+        }
+        std::map<std::size_t, Json> retained;
+        const auto keep = [&](const Json& rows)
+        {
+            for (const auto& row : rows)
+            {
+                const auto index = row.at("frame").get<std::size_t>();
+                if (index < frames.size() && (index < range.first || index > range.last) &&
+                    row.at("name") == frames[index].filename().string() && regular(output / frames[index].filename()))
+                {
+                    retained[index] = row;
+                }
+            }
+        };
+        keep(prior.value("retained_rows", Json::array()));
+        keep(prior.at("rows"));
+        for (auto& [index, row] : retained)
+        {
+            retained_rows.push_back(std::move(row));
+        }
+    }
+    for (std::size_t i = range.first; i <= range.last; ++i)
+    {
+        PropagationOutputPolicy::require_regular_or_missing(output / frames[i].filename());
+        if (segmentation)
+        {
+            PropagationOutputPolicy::require_regular_or_missing(
+                ForegroundBackgroundEngine::mask_path(output, frames[i].filename().string()));
+        }
     }
 
     const bool unlimited_flux_calls = max_flux_calls == AdaptiveKeyframeDefaults::UNLIMITED_FLUX_CALLS;
@@ -263,6 +322,11 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
         }
         const bool use_existing = reuse && regular(baseline / frames[selected->first].filename());
         scene_reuse[id] = use_existing;
+        if (existing && use_existing && PropagationOutputPolicy::png_dimensions(
+            baseline / frames[selected->first].filename()) != *existing)
+        {
+            throw std::invalid_argument("Donor anchor resolution differs from existing output.");
+        }
         if (!use_existing)
         {
             ++needed;
@@ -274,28 +338,28 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                                  std::to_string(needed) + " new keyframes.");
     }
 
-    if (!fs::create_directory(output))
-    {
-        throw std::runtime_error("Output directory already exists or cannot be created.");
-    }
-    const auto work = output / (segmentation ? ".segmentation" : adaptive ? ".adaptive" : ".propagation");
-    fs::create_directory(work);
-    const auto path = report_path(output, adaptive != nullptr, segmentation != nullptr);
+    fs::create_directories(work);
     if (segmentation)
     {
-        fs::create_directory(work / "masks");
+        fs::create_directories(work / "masks");
     }
+    // A cancelled range must not leave a previous consistency pass advertised
+    // as current. The complete project is rechecked after the last new frame.
+    const auto old_consistency = TemporalConsistencyEngine::report_directory(source, target) / "report.json";
+    PropagationOutputPolicy::require_regular_or_missing(old_consistency);
+    fs::remove(old_consistency);
     Json report{
         {"input_project", source.filename().string()},
         {"baseline_project", reuse ? fs::canonical(baseline).filename().string() : ""},
         {"output_project", target.filename().string()},
         {"total_frames", count}, {"processed_frames", 0},
         {"first_frame", range.first}, {"last_frame", range.last},
+        {"source_frames", frames.size()}, {"retained_rows", std::move(retained_rows)},
         {"flux_calls", 0}, {"reused_keyframes", 0}, {"new_keyframes", 0},
         {"propagated_frames", 0}, {"review", 0},
         {"min_coverage", min_coverage}, {"analysis_edge", analysis_edge},
         {"generation_prompt", actual_prompt},
-        {"new_anchor_sampling_steps", SamplingSettings::from_environment()},
+        {"new_anchor_sampling_steps", sampling_steps},
         {"motion_mode", motion_mode}, {"raft_device", learned ? Json(RaftWorker::device()) : Json(nullptr)},
         {"raft_pair_calls", 0}, {"ebsynth_calls", 0}, {"ebsynth_seconds", 0.0},
         {"generation_seconds", 0.0},
@@ -328,6 +392,13 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
         report["segmentation_calls"] = 0;
         report["reused_refreshes"] = 0;
         report["segmentation_seconds"] = 0.0;
+    }
+    if (existing)
+    {
+        report["width"] = existing_size.width;
+        report["height"] = existing_size.height;
+        std::cout << "Continuing output " << output << "; replacing only frames "
+                  << range.first << "-" << range.last << ". Other frames remain unchanged.\n";
     }
     write_report(path, report);
     std::cout << "Propagated 0/" << count << " frames; " << needed
@@ -368,7 +439,7 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                 return OpticalFlowEngine::from_flows(a, b, f, r);
             };
         }
-        cv::Size source_size, render_size, small_size;
+        cv::Size source_size, render_size = existing_size, small_size;
         cv::Mat anchor_source, anchor_cartoon, previous_source, previous_cartoon, previous_mask;
         std::size_t scene_id = 0;
         std::size_t anchor_index = 0;
@@ -388,11 +459,14 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
             const auto candidate = work / "keyframe.png";
             update_count(report, "flux_calls");
             write_report(path, report);
-            if (BatchImageGenerator::generate_single(frames[index], candidate,
-                    actual_prompt, generation_edge, 1) != 0)
+            BatchOutputPolicy::replace_frame(candidate, [&](const fs::path& temporary)
             {
-                throw std::runtime_error("FLUX keyframe generation failed.");
-            }
+                if (BatchImageGenerator::generate_single(frames[index], temporary,
+                        actual_prompt, generation_edge, 1) != 0)
+                {
+                    throw std::runtime_error("FLUX keyframe generation failed.");
+                }
+            });
             auto image = load(candidate);
             fs::remove(candidate);
             return image;
@@ -454,7 +528,10 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                 }
                 if (i == range.first)
                 {
-                    render_size = anchor_cartoon.size();
+                    if (render_size.empty())
+                    {
+                        render_size = anchor_cartoon.size();
+                    }
                     report["width"] = render_size.width;
                     report["height"] = render_size.height;
                 }
@@ -581,7 +658,9 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                 {
                     const auto synthesis_start = Clock::now();
                     EbSynthEngine::repair(anchor_source, anchor_cartoon, current, result,
-                                          work / "ebsynth_work");
+                                          work / ("ebsynth_work_" + std::to_string(
+                                              std::chrono::duration_cast<std::chrono::microseconds>(
+                                                  Clock::now().time_since_epoch()).count())));
                     if (result.ebsynth_applied)
                     {
                         method = "ebsynth_repair";
@@ -635,7 +714,7 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
             {
                 update_count(report, "review");
             }
-            save_png(destination, result.image, work);
+            save_png(destination, result.image);
             report["rows"].push_back({
                 {"frame", i}, {"name", frames[i].filename().string()}, {"scene", scene_id},
                 {"anchor_frame", anchor_index}, {"method", method},

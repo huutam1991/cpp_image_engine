@@ -57,7 +57,7 @@ In the sidebar choose **Foreground / background**:
 - Foreground confidence: 35%; silhouette guard: 8 px at edge 640
 - Enable donor refresh and preservation of stable background.
 
-Choose a new output project. Reused scene starts and refreshes do not consume
+Choose a new output project (recommended), or continue an existing layered output with the same source, resolution and explicit frame range. Only selected frame files and masks are replaced. Reused scene starts and refreshes do not consume
 the new FLUX budget, but were previously generated. All donor frames must
 match source frame indices and resolution. A missing scene start requires
 FLUX budget; a missing refresh donor with no budget can leave artifacts and

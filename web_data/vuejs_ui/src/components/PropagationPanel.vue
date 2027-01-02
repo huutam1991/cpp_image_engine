@@ -86,7 +86,7 @@ watch(baseline, value =>
 watch(mode, value =>
 {
     if (value !== 'farneback' && analysis.value > 768) analysis.value = adaptiveOnly ? 768 : 640
-    output.value = suggestedName()
+    if (!props.workspace.output_projects.includes(output.value)) output.value = suggestedName()
 })
 
 const latestJob = computed(() => props.jobs.find(j => j.stage === stage && j.output === output.value))
@@ -97,7 +97,7 @@ const validName = computed(() => /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,179}$/.test(out
 const validInteger = (v, a, b) => Number.isInteger(v) && v >= a && v <= b
 const unlimitedFlux = computed(() => adaptiveOnly && flux.value === '')
 const canRun = computed(() => props.connected && !props.submitting && !busy.value &&
-    input.value && validName.value && !exists.value && output.value !== baseline.value &&
+    input.value && validName.value && output.value !== baseline.value &&
     rangeValid.value && validGeneration() &&
     validInteger(analysis.value, 160, mode.value === 'farneback' && !props.segmentation ? 1280 : 768) && (unlimitedFlux.value || validInteger(flux.value, 0, adaptiveOnly ? 50000 : 50)) &&
     Number.isFinite(coverage.value) && coverage.value >= 0 && coverage.value <= 100 &&
@@ -153,7 +153,11 @@ watch(output, () =>
     load()
 })
 watch(page, load)
-watch(() => latestJob.value?.state, load)
+watch(() => latestJob.value?.state, (state, previous) =>
+{
+    if (state && state !== previous && !activeState(state)) revision.value++
+    load()
+})
 watch(() => report.value?.output_project, value =>
 {
     if (!value) return
@@ -226,6 +230,15 @@ async function compareScores()
 function run()
 {
     if (!canRun.value) return
+    // Do not keep a stale playback manifest/score comparison when the same
+    // folder receives another range.
+    playback.value = false
+    comparisonToken++
+    comparison.value = null
+    comparisonError.value = ''
+    comparing.value = false
+    frame.value = ''
+    page.value = 0
     emit('submit', {
         stage, project: input.value, baseline: baseline.value,
         output: output.value, max_frames: 0, ...rangePayload(), ...generationPayload(),
@@ -280,7 +293,15 @@ onUnmounted(() =>
                                 <option v-if="!adaptive" value="raft_ebsynth">RAFT + EbSynth — selective patch reconstruction</option>
                             </select>
                         </label>
-                        <label class="wide">New output project<input v-model.trim="output" :disabled="busy" required /></label>
+                        <label class="wide">Output project<input v-model.trim="output" :disabled="busy" required /></label>
+                        <label class="wide">Use existing output folder
+                            <select :value="exists ? output : ''" :disabled="busy" @change="output = $event.target.value || suggestedName()">
+                                <option value="">Create a new folder (recommended)</option>
+                                <option v-for="name in workspace.output_projects" :key="name" :value="name" :disabled="name === baseline">{{ name }}</option>
+                            </select>
+                        </label>
+                        <p v-if="output === baseline && output" class="wide small error-box">Output must be different from the donor project.</p>
+                        <p v-else-if="exists" class="wide small muted">Only frames {{ first }}–{{ last }} will be generated and existing files in that range overwritten. All other frames stay unchanged. Use the same source and resolution.<template v-if="report?.width && report?.height"> Existing output: {{ report.width }} × {{ report.height }}.</template></p>
                         <CommonGenerationSettings class="wide" v-model:first-frame="first" v-model:last-frame="last"
                             :frame-count="frameCount" :pending="rangePending" :error="rangeError" :disabled="busy" anchor-mode
                             scope-note="The first selected frame starts a new anchor. Source frame numbers are preserved." />
@@ -308,19 +329,13 @@ onUnmounted(() =>
                         <button type="button" class="secondary" :disabled="busy" @click="output = suggestedName()">New output name</button>
                         <button class="primary" :disabled="!canRun">{{ segmentation ? 'Run layered generation' : adaptive ? 'Run adaptive keyframes' : 'Run propagation' }}</button>
                     </div>
-                    <p v-if="exists" class="small muted">This output exists. Select another name to run again, or inspect its report below.</p>
-                    <label class="small">Load an existing output report
-                        <select :value="exists ? output : ''" :disabled="busy" @change="output = $event.target.value || suggestedName()">
-                            <option value="">Choose output</option>
-                            <option v-for="name in workspace.output_projects" :key="name">{{ name }}</option>
-                        </select>
-                    </label>
+
                 </form>
             </section>
             <section class="panel">
                 <div class="panel-heading"><div><h2>Worker progress</h2><p>{{ segmentation ? 'Segmentation → layered motion → consistency check' : adaptive ? 'Adaptive generation → consistency check' : 'Propagation → consistency check' }}</p></div><span v-if="latestJob" class="muted small">{{ latestJob.state }}</span></div>
                 <div class="prop-body">
-                    <div class="progress-heading"><strong>{{ report?.phase || latestJob?.state || 'Ready' }}</strong><span>{{ report?.processed_frames ?? latestJob?.progress_current ?? 0 }}/{{ report?.total_frames ?? latestJob?.progress_total ?? 0 }} frames</span></div>
+                    <div class="progress-heading"><strong>{{ busy ? latestJob.state : (latestJob?.state || report?.phase || 'Ready') }}</strong><span>{{ busy ? latestJob.progress_current : (report?.processed_frames ?? latestJob?.progress_current ?? 0) }}/{{ busy ? latestJob.progress_total : (report?.total_frames ?? latestJob?.progress_total ?? 0) }} frames</span></div>
                     <div class="progress-track"><div :style="{ width: (percentage ?? (report?.complete ? 100 : 0)) + '%' }"></div></div>
                     <div v-if="report?.phase === 'checking'" class="small muted">All frames saved. Running temporal consistency analysis.</div>
                     <CooldownStatus :job="latestJob" />
@@ -340,6 +355,7 @@ onUnmounted(() =>
                 <button class="secondary small-button" @click="load">Refresh</button>
             </div>
             <div class="prop-body">
+                <p v-if="report.first_frame != null" class="small muted">Latest report · frames {{ report.first_frame }}–{{ report.last_frame }}<template v-if="report.row_total > report.latest_row_total"> · {{ report.row_total }} total reported project frames (including earlier ranges)</template></p>
                 <div class="prop-metrics">
                     <div class="stat"><span>New FLUX calls</span><strong>{{ report.flux_calls }}</strong></div>
                     <div class="stat"><span>Reused anchors</span><strong>{{ report.reused_keyframes }}</strong></div>
