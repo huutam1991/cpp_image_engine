@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { api } from '../api.js'
-import { listFrameManifest } from '../frameSequence.js'
+import { frameNumber, listFrameManifest } from '../frameSequence.js'
 import { activeState, DEFAULT_SAMPLING_STEPS, MAX_SAMPLING_STEPS, validSamplingSteps } from '../workflow.js'
 import JobMonitor from './JobMonitor.vue'
 import FrameSequencePlayer from './FrameSequencePlayer.vue'
@@ -32,6 +32,8 @@ const scanLoading = ref(false)
 const manifestLoading = ref(false)
 const approvalLoading = ref(false)
 const selected = ref([])
+const pendingCarry = ref(null)
+const carryMessage = ref('')
 const drawing = ref(null)
 const editor = ref(null)
 const image = ref(null)
@@ -65,6 +67,12 @@ const pages = computed(() => Math.max(1, Math.ceil((scan.value?.row_total || 0) 
 const inspected = computed(() => scan.value?.rows?.find(r => r.name === frame.value))
 const proposals = computed(() => inspected.value?.regions || [])
 const frameRegions = computed(() => selected.value.filter(r => r.frame === frame.value))
+const nextMatchedFrame = computed(() =>
+{
+    const index = manifest.value.findIndex(item => item.name === frame.value)
+    return index >= 0 ? manifest.value[index + 1]?.name || '' : ''
+})
+const canNextFrame = computed(() => !locked.value && !manifestLoading.value && !pendingCarry.value && Boolean(nextMatchedFrame.value))
 const validOutput = computed(() => /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,179}$/.test(output.value) && !projects.value.includes(output.value))
 const validBox = r => [r.x, r.y, r.width, r.height].every(Number.isSafeInteger) &&
     r.x >= 0 && r.y >= 0 && r.width >= 4 && r.height >= 4 &&
@@ -73,7 +81,7 @@ const validBox = r => [r.x, r.y, r.width, r.height].every(Number.isSafeInteger) 
 const validOptions = computed(() => Number.isInteger(analysisEdge.value) && analysisEdge.value >= 160 &&
     analysisEdge.value <= 1280 && Number.isFinite(threshold.value) && threshold.value >= 0.03 && threshold.value <= 0.5 &&
     Number.isInteger(maxFrames.value) && maxFrames.value >= 0 && maxFrames.value <= 50000)
-const canRepair = computed(() => ready.value && validOutput.value && validOptions.value &&
+const canRepair = computed(() => ready.value && !pendingCarry.value && validOutput.value && validOptions.value &&
     selected.value.length > 0 && selected.value.length <= maxRegions && selected.value.every(validBox) &&
     (donor.value || flux.value > 0) && Number.isInteger(flux.value) && flux.value >= 0 && flux.value <= 50 &&
     (flux.value === 0 || validSamplingSteps(samplingSteps.value)) && donor.value !== baseline.value)
@@ -108,6 +116,11 @@ watch(frame, () =>
 {
     frameSize.value = null
     resetPointer()
+    if (pendingCarry.value?.target !== frame.value)
+    {
+        pendingCarry.value = null
+        carryMessage.value = ''
+    }
 })
 
 async function loadManifest()
@@ -127,7 +140,8 @@ async function loadManifest()
         ])
         if (controller.signal.aborted || disposed) return
         const sourceNames = new Set(source.map(r => r.name))
-        manifest.value = generated.filter(r => sourceNames.has(r.name))
+        manifest.value = generated.filter(r => sourceNames.has(r.name) && frameNumber(r.name) !== null)
+            .sort((a, b) => frameNumber(a.name) - frameNumber(b.name))
         frame.value = manifest.value[0]?.name || ''
     }
     catch (err)
@@ -171,6 +185,8 @@ async function loadScan(chooseFrame = false)
 watch([input, baseline], () =>
 {
     approvalController?.abort()
+    pendingCarry.value = null
+    carryMessage.value = ''
     selected.value = []
     scan.value = null
     scanPage.value = 0
@@ -221,6 +237,8 @@ function runScan()
     error.value = ''
     scan.value = null
     scanController?.abort()
+    pendingCarry.value = null
+    carryMessage.value = ''
     selected.value = []
     scanPage.value = 0
     emit('submit', { stage: 'local_scan', project: input.value, output: baseline.value,
@@ -297,10 +315,77 @@ async function approveAll()
         if (!disposed && approvalController === controller) approvalLoading.value = false
     }
 }
+function removeRegion(id)
+{
+    if (locked.value) return
+    selected.value = selected.value.filter(r => r.id !== id)
+}
+
+function clearApprovals()
+{
+    selected.value = []
+    pendingCarry.value = null
+    carryMessage.value = ''
+}
+
+function nextFrame()
+{
+    if (!canNextFrame.value) return
+    const source = frame.value
+    const target = nextMatchedFrame.value
+    const adjacent = frameNumber(target) === frameNumber(source) + 1
+    // Only carry explicitly selected regions, never all automatic scan suggestions.
+    const regions = adjacent ? frameRegions.value.filter(validBox).map(r => ({ ...r })) : []
+    pendingCarry.value = { target, regions, adjacent }
+    carryMessage.value = ''
+    frame.value = target
+}
+
 function imageLoaded(event)
 {
     if (event.target !== image.value) return
     frameSize.value = { width: event.target.naturalWidth, height: event.target.naturalHeight }
+    const carry = pendingCarry.value
+    if (!carry || carry.target !== frame.value) return
+    pendingCarry.value = null
+    if (!carry.adjacent)
+    {
+        carryMessage.value = 'Skipped missing frames. No regions carried across the gap.'
+        return
+    }
+    const size = frameSize.value
+    let added = 0
+    let skipped = 0
+    for (const r of carry.regions)
+    {
+        // Preserve the same rectangle, scaling its edges if the frame size changed.
+        const left = Math.round(r.x * size.width / r.frameWidth)
+        const top = Math.round(r.y * size.height / r.frameHeight)
+        const right = Math.round((r.x + r.width) * size.width / r.frameWidth)
+        const bottom = Math.round((r.y + r.height) * size.height / r.frameHeight)
+        const box = { x: left, y: top, width: right - left, height: bottom - top }
+        if (approved(frame.value, box)) continue
+        if (selected.value.length >= maxRegions || !validBox({ ...box, frameWidth: size.width, frameHeight: size.height }))
+        {
+            skipped++
+            continue
+        }
+        addRegion(frame.value, box, size)
+        added++
+    }
+    carryMessage.value = added ? 'Carried ' + added + ' region(s) from the previous frame. Remove unwanted regions with ×.' :
+        'No new regions carried.'
+    if (skipped) carryMessage.value += ' Skipped ' + skipped + ' region(s) due to size or the 128-region job limit.'
+}
+
+function imageFailed(event)
+{
+    if (event.target !== image.value) return
+    if (pendingCarry.value?.target === frame.value)
+    {
+        pendingCarry.value = null
+        carryMessage.value = 'Could not load the next frame. No regions carried.'
+    }
 }
 function point(event)
 {
@@ -425,7 +510,7 @@ onUnmounted(() =>
 
         <div v-if="error" class="message error-box" role="alert"><span>{{ error }}</span><button class="text-button" @click="error = ''">×</button></div>
         <section class="panel">
-            <div class="panel-heading"><div><h2>Review &amp; approve regions</h2><p>Red rectangles are suggestions. Green rectangles are approved. Drag on the baseline image to add or redraw a region manually.</p></div><span class="small muted">{{ selected.length }} approved / {{ maxRegions }}</span></div>
+            <div class="panel-heading"><div><h2>Review &amp; approve regions</h2><p>Red rectangles are suggestions. Green rectangles are approved. Drag to select a region. Next frame carries approved rectangles forward; × removes a rectangle from the current frame.</p></div><span class="small muted">{{ selected.length }} approved / {{ maxRegions }}</span></div>
             <div class="analysis-results local-review">
                 <div v-if="scan?.complete" class="analysis-metrics">
                     <div><span>Scanned frames</span><strong>{{ scan.total_frames }}</strong></div>
@@ -435,17 +520,21 @@ onUnmounted(() =>
                 </div>
                 <div class="local-toolbar">
                     <label>Frame<select v-model="frame" :disabled="locked || manifestLoading || !manifest.length"><option v-if="!manifest.length" value="">No matched frames</option><option v-for="item in manifest" :key="item.name" :value="item.name">{{ item.name }}</option></select></label>
+                    <button class="secondary small-button" :disabled="!canNextFrame" @click="nextFrame">Next frame →</button>
                     <button class="secondary small-button" :disabled="!scan?.regions || locked" @click="approveAll">Approve all suggestions</button>
-                    <button class="secondary small-button" :disabled="!selected.length || locked" @click="selected = []">Clear approvals</button>
+                    <button class="secondary small-button" :disabled="!selected.length || locked" @click="clearApprovals">Clear approvals</button>
                 </div>
+                <p v-if="pendingCarry || carryMessage" class="small muted local-carry-status" role="status">{{ pendingCarry ? 'Loading next frame…' : carryMessage }}</p>
                 <div v-if="frame" class="comparison local-comparison">
                     <figure><figcaption>Original video</figcaption><img class="local-image" :src="api.frame('input', input, frame)" alt="Original frame"></figure>
                     <figure><figcaption>Baseline — draw to approve a region</figcaption>
                         <div ref="editor" class="local-region-editor" aria-label="Draw a repair rectangle" @pointerdown.prevent="beginDraw" @pointermove="moveDraw" @pointerup="endDraw" @pointercancel="resetPointer" @lostpointercapture="resetPointer">
-                            <img :key="baseline + '/' + frame" ref="image" class="local-image" :src="api.frame('output', baseline, frame)" alt="Baseline frame" draggable="false" @load="imageLoaded">
+                            <img :key="baseline + '/' + frame" ref="image" class="local-image" :src="api.frame('output', baseline, frame)" alt="Baseline frame" draggable="false" @load="imageLoaded" @error="imageFailed">
                             <template v-if="frameSize">
                                 <div v-for="(r, index) in proposals" :key="'suggestion-' + index" class="local-box" :class="{ approved: approved(frame, r) }" :style="boxStyle(r)"><span>{{ index + 1 }}</span></div>
-                                <div v-for="r in frameRegions" :key="r.id" class="local-box approved" :style="boxStyle(r)"></div>
+                                <div v-for="(r, index) in frameRegions" :key="r.id" class="local-box approved" :style="boxStyle(r)">
+                                    <button type="button" class="local-remove-region" :disabled="locked" :aria-label="'Remove approved region ' + (index + 1) + ' from ' + frame" title="Remove region" @pointerdown.stop @pointerup.stop @click.stop="removeRegion(r.id)">×</button>
+                                </div>
                                 <div v-if="drawing" class="local-box drawing" :style="boxStyle(drawing)"></div>
                             </template>
                         </div>
@@ -479,7 +568,7 @@ onUnmounted(() =>
                         <tr v-for="(r, index) in selected" :key="r.id">
                             <td><button class="text-button" :disabled="locked" @click="frame = r.frame">{{ r.frame }}</button></td>
                             <td v-for="k in ['x','y','width','height']" :key="k"><input v-model.number="r[k]" :aria-label="k + ' region ' + (index + 1)" :disabled="locked" type="number" min="0" :max="k === 'x' || k === 'width' ? r.frameWidth : r.frameHeight" :class="{ invalid: !validBox(r) }"></td>
-                            <td><button class="text-button" :disabled="locked" @click="selected.splice(index, 1)">Remove</button></td>
+                            <td><button class="text-button" :disabled="locked" @click="removeRegion(r.id)">Remove</button></td>
                         </tr>
                     </tbody></table>
                 </div>
@@ -546,6 +635,9 @@ onUnmounted(() =>
 .local-box.approved, .local-box.drawing { border-color: #86e2b1; background: #68d3a222; }
 .local-box.approved span { background: #256449; }
 .local-box.drawing { border-style: dashed; }
+.local-remove-region { position: absolute; z-index: 2; right: -2px; top: -2px; pointer-events: auto; display: grid; place-items: center; width: 24px; height: 24px; min-width: 24px; padding: 0; border: 1px solid #86e2b1; border-radius: 4px; background: #256449; color: white; font-size: 20px; line-height: 1; cursor: pointer; }
+.local-remove-region:hover:not(:disabled) { background: #a9222b; border-color: #ff5f66; }
+.local-carry-status { margin: -4px 0 12px; }
 .local-proposals { margin: 12px 0; }
 .local-proposals button { margin: 0 6px 6px 0; }
 .local-approved-button { color: #9be7bf; border-color: #527b63; }
