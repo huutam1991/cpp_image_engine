@@ -58,6 +58,8 @@ export const api = {
     cancel: (id) => request('/jobs/' + id + '/cancel', 'POST', {}),
     consistency: (input, output, offset, limit, filter, signal) =>
         request('/consistency/' + name(input) + '/' + name(output) + '?offset=' + offset + '&limit=' + limit + '&filter=' + name(filter), 'GET', undefined, signal),
+    workers: (output, signal) => request('/workers/' + name(output), 'GET', undefined, signal),
+    releaseWorker: (output, id) => request('/workers/' + name(output) + '/' + name(id) + '/release', 'POST', {}),
     propagation: (output, offset = 0, limit = 25, signal) =>
         request('/propagation/' + name(output) + '?offset=' + offset + '&limit=' + limit, 'GET', undefined, signal),
     geometry: (output, offset = 0, limit = 25, signal) =>

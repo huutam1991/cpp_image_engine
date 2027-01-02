@@ -3,6 +3,7 @@
 #include "SamplingSettings.hpp"
 #include "GenerationWorkSettings.hpp"
 #include "SceneDetector.hpp"
+#include "SharedGeneration.hpp"
 
 #include <stable-diffusion.h>
 #include <opencv2/imgcodecs.hpp>
@@ -451,8 +452,25 @@ int generate_frames(
             throw std::runtime_error("Invalid output frame path: " + path.string());
         }
     }
-    const bool uniform_settings = BatchOutputPolicy::prepare(
-        input_dir, output_dir, settings, range, overwrite);
+    // A batch job must never modify the independent shared propagation CSV.
+    // Reserve the whole batch project while this legacy generator writes.
+    PropagationOutputPolicy::require_directory_or_missing(output_dir);
+    if (PropagationOutputPolicy::overlaps(input_dir, output_dir))
+    {
+        throw std::invalid_argument("Input and output directories must be separate.");
+    }
+    auto worker_info = SharedGeneration::hardware();
+    worker_info.update({{"feature", "batch"}, {"source", input_dir.filename().string()},
+        {"long_edge", long_edge}, {"sampling_steps", sampling_steps}});
+    bool uniform_settings = false;
+    SharedGeneration::Claim batch_claim(output_dir, {0, frames.size() - 1}, std::move(worker_info), [&]
+    {
+        if (!SharedGeneration::metadata_path(output_dir).empty())
+        {
+            throw std::invalid_argument("Use the same propagation feature to continue this shared output.");
+        }
+        uniform_settings = BatchOutputPolicy::prepare(input_dir, output_dir, settings, range, overwrite);
+    });
     const auto limit = range.count();
 
     std::cout << "Batch: " << limit << "/" << frames.size() << " frames, "
@@ -493,6 +511,7 @@ int generate_frames(
                     throw std::runtime_error("Invalid existing frame: " + output.string());
                 }
                 ++skipped;
+                batch_claim.update({{"progress", generated + skipped}});
                 std::cout << "[Cache Hit] " << output.filename() << '\n'
                           << "Batch progress: " << generated + skipped << "/" << limit << " frames\n";
                 continue;
@@ -504,10 +523,20 @@ int generate_frames(
                 throw std::runtime_error("Input frame dimensions changed: " + frames[i].string());
             }
 
+            const bool cooling = cooldown.due(generated, true);
+            if (cooling)
+            {
+                batch_claim.update({{"state", "cooling"}, {"cooldown_deadline_ms",
+                    SharedGeneration::now_ms() + static_cast<std::int64_t>(cooldown.seconds) * 1000}});
+            }
             cooldown.after_frame(generated, true, [&]
             {
                 generator.reset();
             });
+            if (cooling)
+            {
+                batch_claim.update({{"state", "running"}, {"cooldown_deadline_ms", 0}});
+            }
             if (!generator)
             {
                 if (!monitor)
@@ -525,8 +554,10 @@ int generate_frames(
                 throw std::runtime_error("Unexpected generated frame dimensions.");
             }
 
+            batch_claim.ensure_active();
             write_png_atomic(output, image);
             ++generated;
+            batch_claim.update({{"progress", generated + skipped}});
             if (exists)
             {
                 ++replaced;

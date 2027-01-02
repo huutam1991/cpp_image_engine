@@ -52,6 +52,66 @@ let timer
 let token = 0
 let disposed = false
 let controller
+const workers = ref([])
+const localMachine = ref('')
+const workerError = ref('')
+const workersReady = ref(false)
+const releasingWorker = ref('')
+let workerController
+let workerToken = 0
+const conflicts = computed(() => workers.value.filter(w =>
+    w.state === 'checking' || (w.first_frame <= last.value && w.last_frame >= first.value)))
+const localWorker = computed(() => workers.value.find(w => w.machine === localMachine.value &&
+    w.first_frame === first.value && w.last_frame === last.value))
+const workerState = w => w.offline ? 'Offline · reserved' : w.state === 'cooling' ? 'Cooling down' :
+    w.state === 'checking' ? 'Checking consistency' : 'Generating'
+const rangeStyle = w => {
+    const total = frameCount.value || 1
+    return { left: Math.max(0, 100 * w.first_frame / total) + '%',
+        width: Math.min(100, 100 * (w.last_frame - w.first_frame + 1) / total) + '%' }
+}
+async function loadWorkers()
+{
+    workerController?.abort()
+    const current = ++workerToken
+    if (!validName.value) return
+    workerController = new AbortController()
+    try
+    {
+        const result = await api.workers(output.value, workerController.signal)
+        if (disposed || current !== workerToken) return
+        workers.value = result.workers
+        localMachine.value = result.local_machine
+        workersReady.value = true
+        workerError.value = ''
+    }
+    catch (e)
+    {
+        if (disposed || current !== workerToken || e.name === 'AbortError') return
+        workersReady.value = false
+        workerError.value = e.message
+    }
+}
+async function releaseWorker(worker)
+{
+    if (busy.value || releasingWorker.value || !worker.offline) return
+    if (!window.confirm('Confirm that ' + worker.machine + ' has stopped generation. Release this offline reservation?')) return
+    const target = output.value
+    releasingWorker.value = worker.id
+    try
+    {
+        await api.releaseWorker(target, worker.id)
+        if (target === output.value) await loadWorkers()
+    }
+    catch (e)
+    {
+        if (target === output.value) workerError.value = e.message
+    }
+    finally
+    {
+        releasingWorker.value = ''
+    }
+}
 
 function suggestedName()
 {
@@ -98,7 +158,7 @@ const validInteger = (v, a, b) => Number.isInteger(v) && v >= a && v <= b
 const unlimitedFlux = computed(() => adaptiveOnly && flux.value === '')
 const canRun = computed(() => props.connected && !props.submitting && !busy.value &&
     input.value && validName.value && output.value !== baseline.value &&
-    rangeValid.value && validGeneration() &&
+    rangeValid.value && validGeneration() && workersReady.value && !conflicts.value.length &&
     validInteger(analysis.value, 160, mode.value === 'farneback' && !props.segmentation ? 1280 : 768) && (unlimitedFlux.value || validInteger(flux.value, 0, adaptiveOnly ? 50000 : 50)) &&
     Number.isFinite(coverage.value) && coverage.value >= 0 && coverage.value <= 100 &&
     (!props.segmentation || (validInteger(foregroundThreshold.value, 10, 90) && validInteger(foregroundGuard.value, 2, 32))) &&
@@ -141,6 +201,10 @@ async function load()
 watch(output, () =>
 {
     report.value = null
+    workers.value = []
+    workersReady.value = false
+    workerError.value = ''
+    loadWorkers()
     comparisonToken++
     comparison.value = null
     comparisonError.value = ''
@@ -265,13 +329,19 @@ function openPlayback()
 onMounted(() =>
 {
     load()
-    timer = setInterval(load, 2000)
+    loadWorkers()
+    timer = setInterval(() =>
+    {
+        load()
+        loadWorkers()
+    }, 2000)
 })
 onUnmounted(() =>
 {
     disposed = true
     clearInterval(timer)
     controller?.abort()
+    workerController?.abort()
 })
 </script>
 
@@ -322,6 +392,31 @@ onUnmounted(() =>
                         </template>
                         <label class="wide">Prompt for new anchors (optional)<textarea v-model="prompt" rows="2" :disabled="busy" placeholder="Default illustration prompt"></textarea></label>
                     </div>
+                    <section class="shared-workers">
+                        <div class="worker-title"><strong>Shared output workers</strong><span class="small muted">{{ workers.length }} reserved</span></div>
+                        <p v-if="workerError" class="small error-box">{{ workerError }}</p>
+                        <p v-else-if="!workersReady" class="small muted">Checking shared folder…</p>
+                        <template v-else>
+                            <div v-if="frameCount" class="allocation-track">
+                                <span v-for="(worker, index) in workers" :key="worker.id" class="allocation-segment"
+                                    :class="{ 'offline-segment': worker.offline, 'checking-segment': worker.state === 'checking' }"
+                                    :style="{ ...(worker.state === 'checking' ? { left: '0%', width: '100%' } : rangeStyle(worker)), backgroundColor: ['#65ae96', '#7098ce', '#bd9d64', '#a58cc9'][index % 4] }"
+                                    :title="worker.machine + ': ' + worker.first_frame + '–' + worker.last_frame"></span>
+                                <span class="allocation-selected" :style="rangeStyle({ first_frame: first, last_frame: last })"></span>
+                            </div>
+                            <div v-if="frameCount" class="worker-title small muted"><span>0</span><span>{{ frameCount - 1 }}</span></div>
+                            <p v-if="!workers.length" class="small muted">No active reservations. Your selected range is available.</p>
+                            <article v-for="worker in workers" :key="worker.id" class="worker-card">
+                                <div class="worker-title"><strong>{{ worker.machine }}<template v-if="worker.machine === localMachine"> · Local</template></strong><span :class="worker.offline ? 'prop-review' : 'prop-pass'" class="small">{{ workerState(worker) }}</span></div>
+                                <p class="small muted">{{ worker.gpu }} · {{ worker.cpu }}</p>
+                                <div class="worker-title small"><span>Frames {{ worker.first_frame }}–{{ worker.last_frame }}</span><span>{{ worker.progress }} / {{ worker.last_frame - worker.first_frame + 1 }}</span></div>
+                                <div class="progress-track"><div :style="{ width: Math.min(100, 100 * worker.progress / (worker.last_frame - worker.first_frame + 1)) + '%' }"></div></div>
+                                <p class="small muted">{{ worker.feature }}<template v-if="worker.long_edge"> · {{ worker.long_edge }} px · {{ worker.sampling_steps }} steps</template><template v-if="worker.motion_mode"> · {{ modeName(worker.motion_mode) }}</template></p>
+                                <button v-if="worker.offline" type="button" class="secondary small-button" :disabled="busy || !!releasingWorker" @click="releaseWorker(worker)">Release offline reservation</button>
+                            </article>
+                            <p v-if="conflicts.length && !busy" class="small error-box">Selected range overlaps {{ conflicts.map(w => w.machine + ' (' + w.first_frame + '–' + w.last_frame + ')').join(', ') }}. Choose a free range or wait.</p>
+                        </template>
+                    </section>
                     <p v-if="segmentation" class="muted small">Requires scenes.csv and the CPU segmentation weights installed by install_library.sh. Use a matching FLUX donor to test with zero new FLUX calls. Masks are conservative estimates; missing donor frames or budget can leave regions requiring review.</p>
                     <p v-else-if="adaptive" class="muted small">Requires scenes.csv. The FLUX limit includes new scene starts; remaining calls are used for adaptive refreshes. A local-risk threshold is a heuristic, not accuracy. Exact duplicates normally reuse their output unless a refresh is already pending.</p>
                     <p v-else class="muted small">Requires scenes.csv. Reuse reads only the first frame of each scene and preserves its resolution. Missing anchors require FLUX budget. RAFT runs separately from FLUX. EbSynth reconstructs only risky moving regions; synthesized pixels remain flagged for review.</p>
@@ -373,8 +468,9 @@ onUnmounted(() =>
                         <div class="stat"><span>Mask inference time</span><strong>{{ Number.isFinite(report.segmentation_seconds) ? report.segmentation_seconds.toFixed(1) + ' s' : '—' }}</strong></div>
                     </template>
                 </div>
-                <p v-if="adaptive && busy && report.active_budget" class="small">Current job FLUX budget: {{ report.active_budget.used }} / {{ report.active_budget.unlimited ? 'Unlimited' : report.active_budget.limit }} · Reserved scene calls: {{ report.active_budget.reserved }}</p>
+                <p v-if="adaptive && busy && localWorker?.max_flux_calls != null" class="small">Current job FLUX budget: {{ localWorker.flux_calls }} / {{ localWorker.unlimited_flux_calls ? 'Unlimited' : localWorker.max_flux_calls }} · Reserved scene calls: {{ localWorker.reserved_scene_calls }}</p>
                 <p v-if="adaptive" class="small muted">Project frames deferred by min gap: {{ report.deferred_frames ?? 0 }}</p>
+                <p v-if="report.invalid_report_rows" class="small error-box">{{ report.invalid_report_rows }} incomplete CSV records are excluded. Regenerate those frames.</p>
                 <p v-if="report.frame_metrics_complete === false" class="small muted">Some older frames have no per-frame timing or inference counters. Unavailable totals are shown as —.</p>
                 <p v-if="adaptive && report.anchor_frames?.length" class="small muted">Anchor frames: {{ report.anchor_frames.slice(0, 40).join(', ') }}{{ report.anchor_frames.length > 40 ? '…' : '' }}</p>
                 <p v-if="adaptive && report.budget_limited_frames" class="small error-box">Some project frames needed a new anchor but the budget was reserved or exhausted when they were generated.</p>
@@ -438,6 +534,15 @@ onUnmounted(() =>
 .prop-preview figure { margin: 0; }
 .prop-preview img { width: 100%; height: auto; border-radius: 6px; display: block; }
 .prop-preview figcaption { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+.shared-workers { display: grid; gap: 10px; border: 1px solid #395c59; border-radius: 8px; background: #17252a; padding: 13px; }
+.worker-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.shared-workers p { margin: 0; }
+.worker-card { display: grid; gap: 7px; border: 1px solid var(--border); border-radius: 6px; padding: 10px; min-width: 0; background: #141d24; overflow-wrap: anywhere; }
+.allocation-track { height: 18px; position: relative; background: #303945; border-radius: 4px; overflow: hidden; }
+.allocation-segment, .allocation-selected { position: absolute; top: 0; height: 100%; }
+.allocation-selected { border: 2px solid #e3f2f0; border-radius: 3px; pointer-events: none; z-index: 1; }
+.offline-segment { opacity: .55; background-image: repeating-linear-gradient(135deg, transparent 0 4px, #1118 4px 8px); }
+.checking-segment { opacity: .65; }
 .prop-pass { color: #92d4bc; }
 .prop-review { color: #ecbc91; }
 @media (max-width: 1000px) { .prop-grid { grid-template-columns: 1fr; } .prop-metrics { grid-template-columns: repeat(2, 1fr); } }

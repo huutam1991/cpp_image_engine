@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local synthetic regression (requires compiled engine and installed FFmpeg).
 No AI inference or external files are needed."""
+import csv
 import hashlib
 import json
 import os
@@ -43,6 +44,32 @@ def decode(path):
     return subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(path),
                                      "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
 
+def project_report(target, feature):
+    folder = target / f".{feature}"
+    report = json.loads((folder / "report.json").read_text())
+    csv_path = folder / "report.csv"
+    assert report["project_report_version"] == 3
+    assert "rows" not in report and "retained_rows" not in report
+    assert csv_path.stat().st_size == (report["source_frames"] + 1) * report["record_bytes"]
+    text_fields = {"name", "method", "status", "motion_mode", "trigger", "worker_id"}
+    rows = []
+    with csv_path.open(newline="") as stream:
+        for record in csv.DictReader(stream):
+            if not record["method"]:
+                continue
+            row = {key: (value if key in text_fields else json.loads(value))
+                   for key, value in record.items() if key and value.strip()
+                   and key != "checksum" and not key.startswith("padding")}
+            rows.append(row)
+    report["rows"] = rows
+    report["first_frame"] = rows[0]["frame"] if rows else None
+    report["last_frame"] = rows[-1]["frame"] if rows else None
+    report["processed_frames"] = report["total_frames"] = len(rows)
+    report["flux_calls"] = sum(r["method"] in ("new_keyframe", "adaptive_keyframe") for r in rows)
+    report["reused_keyframes"] = sum(r["method"] in ("reused_keyframe", "segmented_reused_anchor") for r in rows)
+    report["propagated_frames"] = len(rows) - report["flux_calls"] - report["reused_keyframes"]
+    return report
+
 def snapshot(*dirs):
     return {str(p): hashlib.sha256(p.read_bytes()).hexdigest()
             for d in dirs for p in d.glob("*.png")}
@@ -65,7 +92,7 @@ with tempfile.TemporaryDirectory(prefix="propagation_test_") as directory:
     cmd = [str(binary), "propagate", str(source), str(baseline), str(output),
            "24", "320", "320", "0.93", "0"]
     subprocess.run(cmd, check=True)
-    report = json.loads((output / ".propagation/report.json").read_text())
+    report = project_report(output, "propagation")
     assert report["complete"] and report["flux_calls"] == 0
     assert report["reused_keyframes"] == 2 and report["propagated_frames"] == 22
     assert report["width"] == W and report["height"] == H
@@ -88,7 +115,7 @@ with tempfile.TemporaryDirectory(prefix="propagation_test_") as directory:
     env = dict(os.environ, SD_FIRST_FRAME="5", SD_LAST_FRAME="14",
                SD_COOLDOWN_EVERY_FRAMES="3", SD_COOLDOWN_SECONDS="1")
     run = subprocess.run(ranged_cmd, env=env, capture_output=True, text=True, check=True)
-    report = json.loads((ranged / ".propagation/report.json").read_text())
+    report = project_report(ranged, "propagation")
     assert report["complete"] and report["flux_calls"] == 0
     assert report["first_frame"] == 5 and report["last_frame"] == 14
     assert report["processed_frames"] == 10 and report["reused_keyframes"] == 2
@@ -106,7 +133,7 @@ with tempfile.TemporaryDirectory(prefix="propagation_test_") as directory:
         env = dict(os.environ, SD_FIRST_FRAME=str(first), SD_LAST_FRAME=str(last),
                    SD_COOLDOWN_EVERY_FRAMES="0", SD_COOLDOWN_SECONDS="0")
         subprocess.run(args, env=env, check=True)
-        return json.loads((target / f".{feature}/report.json").read_text())
+        return project_report(target, feature)
 
     for command, feature in ((cmd, "propagation"),
                              ([str(binary), "adaptive", str(source), str(baseline), str(output),
@@ -146,3 +173,20 @@ with tempfile.TemporaryDirectory(prefix="propagation_test_") as directory:
         assert subprocess.run(wrong_size, env=env).returncode != 0
         assert snapshot(target) == before_rejected
         print(f"PASS: {feature} append, overlapping overwrite, preserved hashes, merged report, complete recheck and resolution guard")
+
+    shared = root / "shared_result"
+    shared_cmd = cmd.copy()
+    shared_cmd[4] = str(shared)
+    processes = []
+    for first, last in ((0, 11), (12, 23)):
+        env = dict(os.environ, SD_FIRST_FRAME=str(first), SD_LAST_FRAME=str(last),
+                   SD_COOLDOWN_EVERY_FRAMES="3", SD_COOLDOWN_SECONDS="1")
+        processes.append(subprocess.Popen(shared_cmd, env=env))
+    for process in processes:
+        assert process.wait(timeout=120) == 0
+    report = project_report(shared, "propagation")
+    assert report["complete"] and report["processed_frames"] == 24
+    assert report["consistency"]["matched_frames"] == 24
+    assert len({r["worker_id"] for r in report["rows"]}) == 2
+    assert not list((shared / ".workers").glob("*.json"))
+    print("PASS: two actual propagation workers, merged fixed CSV and one complete consistency recheck")

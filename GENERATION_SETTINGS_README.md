@@ -61,17 +61,12 @@ that range, leaving all other PNGs unchanged (including after cancellation).
 The same generation feature, source project and existing long edge are required;
 the source/donor folder cannot be the output. Every selected range still begins
 with an anchor, so continuity at the join should be visually reviewed.
-Each output has a single report.json: rows are keyed by frame index, sorted,
-and overwritten only after a replacement frame is saved. All project counters
-are derived from the current rows, not added across repeated generations.
-The live job progress and FLUX budget still apply only to that job. Frame
-processing time sums the work on the current frames, excluding cooldown
-breaks, recheck, and work discarded by overwrites. Consistency is recomputed
-across the entire matched project; previous consistency results are invalidated
-when generation begins. The report is checkpointed after each completed frame.
-Legacy split reports are merged on read and rewritten automatically on the
-next generation. Exact per-frame timing and inference counts that were never
-recorded are reported as unavailable, not estimated.
+Shared propagation outputs now use a fixed-width report.csv, one slot for
+every source frame, and a small report.json containing only project metadata
+and the last valid consistency summary. Project counters are derived from
+the current CSV rows. Legacy split/unified JSON reports are migrated on the
+next generation without copying old reports. See [Distributed generation](DISTRIBUTED_GENERATION_README.md)
+for LAN usage, reservations, and safety requirements.
 
 Report merge regression (requires only the existing installed JSON header, no
 GPU or OpenCV):

@@ -118,7 +118,8 @@ bool BatchOutputPolicy::prepare(
             throw std::runtime_error("Batch configuration differs. Use a new output directory or an explicit range.");
         }
     }
-    else if (fs::is_empty(output))
+    else if (std::all_of(fs::directory_iterator(output), fs::directory_iterator{},
+                      [](const auto& entry) { return entry.path().filename() == ".workers"; }))
     {
         record_settings(output, settings);
         return true;

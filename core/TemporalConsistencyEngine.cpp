@@ -2,6 +2,8 @@
 #include "OpticalFlowEngine.hpp"
 #include "ConsistencyEvaluator.hpp"
 #include "SceneDetector.hpp"
+#include "SharedGeneration.hpp"
+#include "FixedFrameReport.hpp"
 
 #include <nlohmann/json.hpp>
 #include <opencv2/imgcodecs.hpp>
@@ -14,6 +16,7 @@
 #include <iomanip>
 #include <iostream>
 #include <optional>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -217,7 +220,8 @@ int TemporalConsistencyEngine::run(const fs::path& input_dir,
                                    std::size_t max_pairs,
                                    int analysis_edge,
                                    double min_score,
-                                   bool save_diagnostics)
+                                   bool save_diagnostics,
+                                   bool shared_claim_held)
 {
     if (max_pairs > MAX_PAIRS || analysis_edge < 160 || analysis_edge > 1280 ||
         !std::isfinite(min_score) || min_score < 0.0 || min_score > 100.0)
@@ -248,6 +252,32 @@ int TemporalConsistencyEngine::run(const fs::path& input_dir,
         throw std::runtime_error("Run scene detection first; scenes.csv is required.");
     }
 
+    auto metadata = SharedGeneration::metadata_path(generated_dir);
+    std::unique_ptr<SharedGeneration::Claim> standalone_claim;
+    if (!shared_claim_held)
+    {
+        auto info = SharedGeneration::hardware();
+        info.update({{"state", "checking"}, {"feature", "consistency"}, {"source", source_dir.filename().string()}});
+        standalone_claim = std::make_unique<SharedGeneration::Claim>(generated_dir,
+            BatchFrameRange{0, frames.size() - 1}, std::move(info), [&]
+        {
+            metadata = SharedGeneration::metadata_path(generated_dir);
+            if (metadata.empty())
+            {
+                return;
+            }
+            auto meta = SharedGeneration::read_json(metadata);
+            if (meta.at("input_project") != source_dir.filename().string() ||
+                meta.at("source_frames") != frames.size() ||
+                (meta.contains("source_signature") && meta.at("source_signature") != FixedFrameReport::signature(manifest)))
+            {
+                throw std::invalid_argument("Consistency source differs from shared project.");
+            }
+            meta["complete"] = false;
+            meta.erase("consistency");
+            SharedGeneration::atomic_json(metadata, meta);
+        });
+    }
     const auto scenes = SceneDetector::read_manifest(manifest, frames.size());
     std::vector<bool> matched(frames.size(), false);
     std::size_t matched_count = 0;
@@ -356,6 +386,10 @@ int TemporalConsistencyEngine::run(const fs::path& input_dir,
 
     for (std::size_t p = 0; p < pairs.size(); ++p)
     {
+        if (standalone_claim)
+        {
+            standalone_claim->ensure_active();
+        }
         const auto& transition = pairs[p];
         const auto& source_file = frames[transition.index];
         const auto& previous_file = frames[transition.index - 1];
@@ -435,6 +469,20 @@ int TemporalConsistencyEngine::run(const fs::path& input_dir,
 
     report["complete"] = true;
     write_report(report_path, report);
+    if (!metadata.empty())
+    {
+        auto meta = SharedGeneration::read_json(metadata);
+        const bool full_check = report.at("available_pairs") == report.at("total_pairs");
+        meta["phase"] = full_check ? "completed" : "awaiting_consistency";
+        meta["complete"] = full_check;
+        meta["consistency"] = {
+            {"mean_score", report.at("mean_score")}, {"pass", report.at("pass")},
+            {"review", report.at("review")}, {"uncertain", report.at("uncertain")},
+            {"matched_frames", report.at("matched_frames")}, {"total_pairs", report.at("total_pairs")},
+            {"analysis_edge", report.at("analysis_edge")}, {"threshold", report.at("threshold")}
+        };
+        SharedGeneration::atomic_json(metadata, meta);
+    }
     std::cout << "Consistency complete. " << passed << " pass, "
               << review << " review, " << uncertain << " uncertain.\n";
     return 0;

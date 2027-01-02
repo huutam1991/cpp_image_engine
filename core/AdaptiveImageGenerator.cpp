@@ -9,6 +9,8 @@
 #include "BatchOutputPolicy.hpp"
 #include "PropagationOutputPolicy.hpp"
 #include "PropagationReport.hpp"
+#include "FixedFrameReport.hpp"
+#include "SharedGeneration.hpp"
 #include "SceneDetector.hpp"
 #include "TemporalConsistencyEngine.hpp"
 #include "EbSynthEngine.hpp"
@@ -60,21 +62,6 @@ cv::Mat load(const fs::path& path)
         throw std::runtime_error("Cannot decode: " + path.string());
     }
     return image;
-}
-
-void write_report(const fs::path& path, const Json& report)
-{
-    const auto temp = path.parent_path() / "report.tmp";
-    reject_link(temp);
-    reject_link(path);
-    std::ofstream out(temp, std::ios::trunc);
-    out << report.dump() << '\n';
-    out.close();
-    if (!out)
-    {
-        throw std::runtime_error("Cannot write propagation report.");
-    }
-    fs::rename(temp, path);
 }
 
 cv::Size analysis_size(cv::Size size, int edge)
@@ -249,41 +236,7 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
     {
         PropagationOutputPolicy::require_directory_or_missing(work / "masks");
     }
-    const auto existing = PropagationOutputPolicy::inspect_frames(output, frames.size());
     cv::Size existing_size;
-    if (existing)
-    {
-        if (!regular(path))
-        {
-            throw std::invalid_argument("Existing frames need a report from this generation feature; choose another output folder.");
-        }
-        existing_size = cv::Size(existing->width, existing->height);
-        if (long_edge != std::max(existing_size.width, existing_size.height))
-        {
-            throw std::invalid_argument("Existing output uses long edge " +
-                std::to_string(std::max(existing_size.width, existing_size.height)) +
-                ". Match its resolution or choose a new folder.");
-        }
-    }
-    // One inventory of the current output frames. Keep existing rows until a
-    // replacement frame has actually been saved; failed or cancelled work must
-    // not discard the rest of the previous project report.
-    PropagationReport::Rows rows;
-    if (regular(path))
-    {
-        std::ifstream previous(path);
-        const auto prior = Json::parse(previous);
-        if (prior.at("input_project").get<std::string>() != source.filename().string() ||
-            (prior.contains("source_frames") && prior.at("source_frames").get<std::size_t>() != frames.size()))
-        {
-            throw std::invalid_argument("Existing output belongs to another source project or frame inventory.");
-        }
-        rows = PropagationReport::read_rows(prior, [&](std::size_t index, const Json& row)
-        {
-            return index < frames.size() && row.at("name") == frames[index].filename().string() &&
-                regular(output / frames[index].filename());
-        });
-    }
     for (std::size_t i = range.first; i <= range.last; ++i)
     {
         PropagationOutputPolicy::require_regular_or_missing(output / frames[i].filename());
@@ -309,11 +262,6 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
         }
         const bool use_existing = reuse && regular(baseline / frames[selected->first].filename());
         scene_reuse[id] = use_existing;
-        if (existing && use_existing && PropagationOutputPolicy::png_dimensions(
-            baseline / frames[selected->first].filename()) != *existing)
-        {
-            throw std::invalid_argument("Donor anchor resolution differs from existing output.");
-        }
         if (!use_existing)
         {
             ++needed;
@@ -325,16 +273,8 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                                  std::to_string(needed) + " new keyframes.");
     }
 
-    fs::create_directories(work);
-    if (segmentation)
-    {
-        fs::create_directories(work / "masks");
-    }
-    // A cancelled range must not leave a previous consistency pass advertised
-    // as current. The complete project is rechecked after the last new frame.
     const auto old_consistency = TemporalConsistencyEngine::report_directory(source, target) / "report.json";
-    PropagationOutputPolicy::require_regular_or_missing(old_consistency);
-    fs::remove(old_consistency);
+    const auto csv_path = work / "report.csv";
     Json report{
         {"input_project", source.filename().string()},
         {"baseline_project", reuse ? fs::canonical(baseline).filename().string() : ""},
@@ -380,20 +320,152 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
         report["reused_refreshes"] = 0;
         report["segmentation_seconds"] = 0.0;
     }
-    if (existing)
+    auto worker_info = SharedGeneration::hardware();
+    worker_info.update({{"feature", segmentation ? "segmentation" : adaptive ? "adaptive" : "propagation"},
+        {"source", source.filename().string()}, {"long_edge", long_edge},
+        {"sampling_steps", sampling_steps}, {"motion_mode", motion_mode},
+        {"analysis_edge", analysis_edge}, {"cooldown_every_frames", cooldown.every_frames},
+        {"cooldown_seconds", cooldown.seconds}});
+    SharedGeneration::Claim claim(output, range, std::move(worker_info), [&]
     {
-        report["width"] = existing_size.width;
-        report["height"] = existing_size.height;
-        std::cout << "Continuing output " << output << "; replacing only frames "
-                  << range.first << "-" << range.last << ". Other frames remain unchanged.\n";
-    }
-    // Runtime budget and project-wide statistics are deliberately separate in
-    // memory, but report.json always contains one merged frame list.
-    const auto save_report = [&]
+        const auto other = SharedGeneration::metadata_path(output);
+        if ((!other.empty() && other != path) || regular(output / ".batch_config.txt"))
+        {
+            throw std::invalid_argument("Choose an output belonging to the same generation feature.");
+        }
+        const auto existing = PropagationOutputPolicy::inspect_frames(output, frames.size());
+        Json prior;
+        if (regular(path))
+        {
+            prior = SharedGeneration::read_json(path);
+            if (prior.at("input_project").get<std::string>() != source.filename().string() ||
+                (prior.contains("source_frames") && prior.at("source_frames").get<std::size_t>() != frames.size()))
+            {
+                throw std::invalid_argument("Existing output belongs to another source project or inventory.");
+            }
+        }
+        else if (existing)
+        {
+            throw std::invalid_argument("Existing frames need a report from this generation feature.");
+        }
+        const auto signature = FixedFrameReport::signature(source / "scenes.csv");
+        const auto source_dimensions = PropagationOutputPolicy::png_dimensions(frames.front());
+        if (prior.contains("source_signature") &&
+            (prior.at("source_signature") != signature ||
+             prior.at("source_width") != source_dimensions.width ||
+             prior.at("source_height") != source_dimensions.height))
+        {
+            throw std::invalid_argument("Source scene manifest or resolution differs from shared output.");
+        }
+        if (prior.contains("project_report_version") && prior.at("project_report_version") == 3)
+        {
+            existing_size = cv::Size(prior.at("width").get<int>(), prior.at("height").get<int>());
+        }
+        else if (existing)
+        {
+            existing_size = cv::Size(existing->width, existing->height);
+        }
+        if (!existing_size.empty())
+        {
+            if (long_edge != std::max(existing_size.width, existing_size.height) ||
+                (existing && (existing->width != existing_size.width || existing->height != existing_size.height)))
+            {
+                throw std::invalid_argument("Match the existing shared output resolution.");
+            }
+        }
+        else
+        {
+            const auto first_donor = baseline / frames[range.first].filename();
+            if (reuse && regular(first_donor))
+            {
+                const auto size = PropagationOutputPolicy::png_dimensions(first_donor);
+                existing_size = cv::Size(size.width, size.height);
+            }
+            else
+            {
+                const auto scale = static_cast<double>(long_edge) /
+                    std::max(source_dimensions.width, source_dimensions.height);
+                const auto align = [](double value)
+                {
+                    return std::max(32, static_cast<int>(std::lround(value / 32.0)) * 32);
+                };
+                existing_size = cv::Size(align(source_dimensions.width * scale),
+                                         align(source_dimensions.height * scale));
+            }
+        }
+        for (std::size_t id = 0; id < scenes.size(); ++id)
+        {
+            if (!scene_reuse[id])
+            {
+                continue;
+            }
+            const auto selected = intersect_batch_frame_ranges(range, {scenes[id].first_frame, scenes[id].last_frame});
+            const auto dims = PropagationOutputPolicy::png_dimensions(baseline / frames[selected->first].filename());
+            if (dims.width != existing_size.width || dims.height != existing_size.height)
+            {
+                throw std::invalid_argument("Donor anchor resolution differs from shared output.");
+            }
+        }
+        for (const auto& active : SharedGeneration::list(output))
+        {
+            if (active.value("feature", std::string{}) !=
+                (segmentation ? "segmentation" : adaptive ? "adaptive" : "propagation") ||
+                prior.is_null() || prior.value("generation_prompt", actual_prompt) != actual_prompt)
+            {
+                throw std::invalid_argument("Concurrent workers must use the same generation feature and prompt.");
+            }
+        }
+
+        PropagationReport::Rows legacy;
+        if (!regular(csv_path) && prior.contains("rows"))
+        {
+            legacy = PropagationReport::read_rows(prior, [&](std::size_t index, const Json& row)
+            {
+                return index < frames.size() && row.at("name") == frames[index].filename().string() &&
+                    regular(output / frames[index].filename());
+            });
+        }
+        fs::create_directories(work);
+        if (segmentation)
+        {
+            fs::create_directories(work / "masks");
+        }
+        FixedFrameReport::Store::initialize(csv_path, frames.size(), legacy);
+        // Project metadata is small and is changed only under registration or
+        // the exclusive final-check reservation. There are no frame rows in it.
+        Json metadata = report;
+        for (const auto* field : {"total_frames", "processed_frames", "first_frame", "last_frame",
+            "flux_calls", "new_keyframes", "reused_keyframes", "propagated_frames", "review",
+            "raft_pair_calls", "ebsynth_calls", "ebsynth_seconds", "generation_seconds",
+            "max_flux_calls", "unlimited_flux_calls", "reserved_scene_calls", "anchor_frames",
+            "adaptive_keyframes", "budget_limited_frames", "deferred_frames",
+            "segmentation_calls", "segmentation_seconds", "reused_refreshes"})
+        {
+            metadata.erase(field);
+        }
+        metadata["project_report_version"] = 3;
+        metadata["record_bytes"] = FixedFrameReport::record_bytes;
+        metadata["width"] = existing_size.width;
+        metadata["height"] = existing_size.height;
+        metadata["source_width"] = source_dimensions.width;
+        metadata["source_height"] = source_dimensions.height;
+        metadata["source_signature"] = signature;
+        PropagationOutputPolicy::require_regular_or_missing(old_consistency);
+        fs::remove(old_consistency);
+        SharedGeneration::atomic_json(path, metadata);
+    });
+    FixedFrameReport::Store csv(csv_path, frames.size(), true);
+    const auto scratch = work / ("worker-" + claim.id());
+    fs::create_directory(scratch);
+    const auto save_status = [&]
     {
-        write_report(path, PropagationReport::snapshot(report, rows));
+        claim.update({{"progress", report.at("processed_frames")},
+            {"flux_calls", report.at("flux_calls")}, {"max_flux_calls", max_flux_calls},
+            {"unlimited_flux_calls", unlimited_flux_calls},
+            {"reserved_scene_calls", report.value("reserved_scene_calls", std::size_t{0})}});
     };
-    save_report();
+    save_status();
+    std::cout << "Shared worker " << claim.id() << " reserved frames " << range.first << "-" << range.last << '\n';
     std::cout << "Propagated 0/" << count << " frames; " << needed
               << " new scene anchors required.\n";
 
@@ -448,9 +520,9 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                 throw std::runtime_error("FLUX budget exhausted.");
             }
             raft.stop();
-            const auto candidate = work / "keyframe.png";
+            const auto candidate = scratch / "keyframe.png";
             update_count(report, "flux_calls");
-            save_report();
+            save_status();
             BatchOutputPolicy::replace_frame(candidate, [&](const fs::path& temporary)
             {
                 if (BatchImageGenerator::generate_single(frames[index], temporary,
@@ -465,6 +537,7 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
         };
         for (std::size_t i = range.first; i <= range.last; ++i)
         {
+            claim.ensure_active();
             const auto frame_started = Clock::now();
             const auto raft_before = report.at("raft_pair_calls").get<std::size_t>();
             const auto synth_before = report.at("ebsynth_seconds").get<double>();
@@ -655,7 +728,7 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                 {
                     const auto synthesis_start = Clock::now();
                     EbSynthEngine::repair(anchor_source, anchor_cartoon, current, result,
-                                          work / ("ebsynth_work_" + std::to_string(
+                                          scratch / ("ebsynth_work_" + std::to_string(
                                               std::chrono::duration_cast<std::chrono::microseconds>(
                                                   Clock::now().time_since_epoch()).count())));
                     if (result.ebsynth_applied)
@@ -711,6 +784,13 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
             {
                 update_count(report, "review");
             }
+            claim.ensure_active();
+            if (regular(destination))
+            {
+                // A crash during replacement must not leave stale metrics
+                // claiming to represent a different PNG.
+                csv.clear(i);
+            }
             save_png(destination, result.image);
             Json row{
                 {"frame", i}, {"name", frames[i].filename().string()}, {"scene", scene_id},
@@ -750,7 +830,9 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                 row["segmentation_seconds"] = report.at("segmentation_seconds").get<double>() - mask_seconds_before;
             }
             row["generation_seconds"] = std::chrono::duration<double>(Clock::now() - frame_started).count();
-            rows.insert_or_assign(i, std::move(row));
+            row["worker_id"] = claim.id();
+            claim.ensure_active();
+            csv.put(i, row);
             const auto processed = i - range.first + 1;
             report["processed_frames"] = processed;
             previous_source = current;
@@ -758,9 +840,15 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
             previous_mask = result.confidence;
             // Persist the replacement together with its row before the next
             // frame or cooldown starts, including during a partial run.
-            save_report();
+            save_status();
             std::cout << "Propagated " << processed << "/" << count << " frames | "
                       << method << " | coverage " << result.coverage * 100.0 << "%\n";
+            const bool cooling = cooldown.due(processed, processed < count);
+            if (cooling)
+            {
+                claim.update({{"state", "cooling"}, {"cooldown_deadline_ms",
+                    SharedGeneration::now_ms() + static_cast<std::int64_t>(cooldown.seconds) * 1000}});
+            }
             cooldown.after_frame(processed, processed < count, [&]
             {
                 raft.stop();
@@ -769,6 +857,10 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                     layer_engine->stop();
                 }
             });
+            if (cooling)
+            {
+                claim.update({{"state", "running"}, {"cooldown_deadline_ms", 0}});
+            }
         }
 
         raft.stop();
@@ -776,30 +868,24 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
         {
             layer_engine->stop();
         }
-        report["phase"] = "checking";
-        save_report();
-        if (TemporalConsistencyEngine::run(input, output, 0, analysis_edge, 80.0, false) != 0)
+        fs::remove_all(scratch);
+        if (claim.begin_final_check())
         {
-            throw std::runtime_error("Consistency check failed.");
+            if (TemporalConsistencyEngine::run(input, output, 0, analysis_edge, 80.0, false, true) != 0)
+            {
+                throw std::runtime_error("Consistency check failed.");
+            }
+            claim.finish();
         }
-        std::ifstream check(TemporalConsistencyEngine::report_directory(input, output) / "report.json");
-        Json consistency;
-        check >> consistency;
-        report["consistency"] = {
-            {"mean_score", consistency.at("mean_score")}, {"pass", consistency.at("pass")},
-            {"review", consistency.at("review")}, {"uncertain", consistency.at("uncertain")},
-            {"matched_frames", consistency.at("matched_frames")}, {"total_pairs", consistency.at("total_pairs")},
-            {"analysis_edge", consistency.at("analysis_edge")}, {"threshold", consistency.at("threshold")}
-        };
-        report["complete"] = true;
-        report["phase"] = "completed";
-        save_report();
+        else
+        {
+            std::cout << "Other shared workers remain. Consistency will run after the last worker finishes.\n";
+        }
     }
-    catch (const std::exception& error)
+    catch (...)
     {
-        report["phase"] = "failed";
-        report["error"] = error.what();
-        save_report();
+        std::error_code ec;
+        fs::remove_all(scratch, ec);
         throw;
     }
     return 0;

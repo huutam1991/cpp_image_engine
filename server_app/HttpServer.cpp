@@ -7,6 +7,8 @@
 #include "FrameCorrectionEngine.hpp"
 #include "AdaptiveImageGenerator.hpp"
 #include "PropagationReport.hpp"
+#include "SharedGeneration.hpp"
+#include "FixedFrameReport.hpp"
 #include "AdaptiveKeyframeEngine.hpp"
 #include "AdaptiveKeyframeDefaults.hpp"
 #include "ForegroundBackgroundEngine.hpp"
@@ -550,7 +552,25 @@ int HttpServer::run(int port, const fs::path& executable,
 
     server.Post("/api/jobs", [&](const httplib::Request& req, httplib::Response& res)
     {
-        const auto id = pipeline.submit(parse_job(req.body));
+        const auto request = parse_job(req.body);
+        if (request.stage == "propagate" || request.stage == "adaptive" || request.stage == "segmentation")
+        {
+            const auto output = pipeline.workspace_path("output_image", request.output);
+            if (request.batch_range)
+            {
+                SharedGeneration::require_available(output, *request.batch_range);
+            }
+        }
+        if (request.stage == "correction" || request.stage == "geometry" ||
+            request.stage == "local_scan" || request.stage == "local_repair")
+        {
+            if (!request.baseline.empty() && !SharedGeneration::list(
+                    pipeline.workspace_path("output_image", request.baseline)).empty())
+            {
+                throw std::invalid_argument("Wait until all workers finish on the baseline project.");
+            }
+        }
+        const auto id = pipeline.submit(request);
         send_json(res, Json{{"id", id}, {"state", "queued"}}, 202);
     });
 
@@ -728,6 +748,20 @@ int HttpServer::run(int port, const fs::path& executable,
             res.set_content(read_file(path, 32 * 1024 * 1024), "image/png");
         });
 
+    server.Get(R"(/api/workers/([A-Za-z0-9_.-]+))", [&](const httplib::Request& req, httplib::Response& res)
+    {
+        const auto output = pipeline.workspace_path("output_image", req.matches[1].str());
+        send_json(res, Json{{"local_machine", SharedGeneration::machine_name()},
+            {"workers", SharedGeneration::list(output)}});
+    });
+
+    server.Post(R"(/api/workers/([A-Za-z0-9_.-]+)/([0-9a-f-]+)/release)", [&](const httplib::Request& req, httplib::Response& res)
+    {
+        const auto output = pipeline.workspace_path("output_image", req.matches[1].str());
+        SharedGeneration::release_offline(output, req.matches[2].str());
+        send_json(res, Json{{"released", true}});
+    });
+
     server.Get(R"(/api/(propagation|adaptive|segmentation|geometry)/([A-Za-z0-9_.-]+))",
         [&](const httplib::Request& req, httplib::Response& res)
         {
@@ -751,7 +785,8 @@ int HttpServer::run(int port, const fs::path& executable,
                 throw std::invalid_argument("Invalid report page.");
             }
 
-            auto report = Json::parse(read_file(path, 64 * 1024 * 1024));
+            auto report = req.matches[1].str() != "geometry" && fs::is_regular_file(path.parent_path() / "report.csv") ?
+                FixedFrameReport::project_view(path) : Json::parse(read_file(path, 64 * 1024 * 1024));
             // Legacy reports are normalized for display even before the next
             // generation rewrites them. Geometry has its own report schema.
             if (req.matches[1].str() != "geometry" && !report.contains("project_report_version"))
