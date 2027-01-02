@@ -32,6 +32,7 @@ struct JobRequest
     int analysis_edge = 640;
     double min_score = 80.0;
     double propagation_coverage = 0.93;
+    std::string motion_mode = "farneback";
     bool save_diagnostics = true;
 };
 

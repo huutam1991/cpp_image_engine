@@ -14,6 +14,9 @@ class OpticalFlowEngine
 {
 public:
     static MotionField analyze(const cv::Mat& previous, const cv::Mat& current);
+    // Shared validation for a learned or classical bidirectional flow.
+    static MotionField from_flows(const cv::Mat& previous, const cv::Mat& current,
+                                  const cv::Mat& forward, const cv::Mat& backward);
     static cv::Mat warp_previous(const cv::Mat& previous, const MotionField& motion);
     static cv::Mat draw_motion(const cv::Mat& current, const MotionField& motion);
 };

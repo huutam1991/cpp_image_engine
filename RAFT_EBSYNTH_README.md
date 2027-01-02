@@ -1,0 +1,95 @@
+# RAFT + EbSynth — cpp_image_engine
+
+This update replaces complete source files, not a Python source patcher. It builds on the existing Keyframe Propagation update (including its dashboard, API and consistency evaluator). Save your current changes in Git before overwriting files. The newly added C++ files are discovered by the existing CMake glob.
+
+## Install
+
+Stop the running server. From the project root, check your backend variant:
+
+```bash
+grep -n 'r.stage == "stabilize"' server_app/PipelineManager.cpp
+```
+
+If this produces **no output**, extract the main files:
+
+```bash
+unzip -o raft_ebsynth_update.zip -x 'compat_stabilization/*'
+```
+
+If you have the earlier MotionStabilizationEngine API with the `stabilize` stage, use the alternative complete backend files instead, so its correction and stabilization endpoints remain available:
+
+```bash
+unzip -o raft_ebsynth_update.zip -x 'server_app/*' 'image_app/*'
+cp compat_stabilization/server_app/* server_app/
+cp compat_stabilization/image_app/main.cpp image_app/
+```
+
+Both variants use the same new core files and Vue panel.
+
+```bash
+bash install_motion_library.sh
+./build_bash.sh
+(cd web_data/vuejs_ui && npm run build)
+./run_bash.sh serve
+```
+
+Reload the dashboard (Ctrl+F5). Open **Keyframe propagation**, then choose Motion engine.
+
+The installer checks existing packages, builds upstream open-source EbSynth for CPU and installs official Torchvision RAFT-Small weights in an isolated Python virtual environment. No paid AI API is used. Python is only used for flow inference; server, orchestration, validation, warping, masks, and compositing remain C++. The first install needs network access and several GB of free storage. It does not reinstall FLUX. If venv is unavailable, install the corresponding python3-venv package or specify a Python 3.8–3.12 interpreter with MOTION_PYTHON_BIN. The CUDA wheel uses CUDA 12.4 runtime (the existing driver is new enough). Dependencies stay in third_party/motion. Upstream EbSynth is built from the fetched git revision, printed by the installer; review its upstream notices before commercial use.
+
+If CUDA memory is insufficient, use a smaller analysis edge (512 or 480), or start with `IMAGE_ENGINE_RAFT_DEVICE=cpu ./run_bash.sh serve`. CPU inference also works with CUDA-enabled PyTorch. If you initially installed CPU-only PyTorch and later need CUDA, create a fresh venv or reinstall the matching CUDA wheels.
+
+## Recommended A/B test
+
+- Original project: video_1
+- Keyframe donor: video_1 (the original independently generated cartoon output)
+- New output: video_1_raft_ebsynth (must not exist)
+- Motion engine: RAFT + EbSynth
+- Max frames: 24
+- Long edge: 1024
+- Analysis long edge: 640
+- Minimum coverage: 93 (heuristic, **not accuracy**)
+- Max new FLUX calls: 0 (valid when the first scene anchor already exists)
+
+Equivalent CLI:
+
+```bash
+./run_bash.sh propagate \
+    /mnt/d/image_gen/input_image/video_1 \
+    /mnt/d/image_gen/output_image/video_1 \
+    /mnt/d/image_gen/output_image/video_1_raft_ebsynth \
+    24 1024 640 0.93 0 "" raft_ebsynth
+```
+
+The same final argument can be farneback or raft. Keep the same donor anchor and parameters across tests. Select the previous propagated project in Compare against, and use Compare playback. Check frame 23, moving heads and hands, and the otherwise stable windows/table. Compare scores uses complete consistency reports with identical frame pairs, threshold, and analysis edge (up to 200 pairs). Run analysis on the old project with the same settings if its report is missing. The comparison measures a change in the existing heuristic score, not percentage accuracy.
+
+## Algorithm
+
+1. Reuse or generate a FLUX anchor for each scene.
+2. RAFT-Small predicts both forward and backward motion of the real input frames; the existing bidirectional validation identifies unreliable correspondences.
+3. MotionPropagationEngine uses the fixed scene anchor and locks static regions. Recent history is used only to fill holes.
+4. EbSynth receives real source/target, positional and edge guides. It synthesizes a candidate image from the cartoon keyframe. C++ composites only masked risky motion areas, protecting the existing locked background. Every patch-reconstructed frame is flagged for review.
+5. Run the same existing temporal consistency evaluator, report FLUX calls, RAFT pairs, EbSynth repairs, timings, and playback.
+
+The default CLI without a motion method remains Farneback. The new panel defaults to RAFT + EbSynth. RAFT runs in a persistent worker and is stopped before generating a new FLUX anchor to avoid concurrent VRAM allocation. EbSynth is CPU-based; synthesis runs at up to 1024-pixel long edge and upscales repaired regions when the original cartoon anchor is larger. This is a guided local compositing pipeline, not the full official commercial EbSynth video application.
+
+No automatic new FLUX anchors within a scene are generated by this update. Newly revealed content missing from the anchor, large deformation, or source/style geometric mismatch can still cause artifacts. EbSynth can introduce patch artifacts of its own and might be slower than pure motion warping. Real visual improvement is not known until tested; neither the reported coverage nor a heuristic score is an accuracy percentage.
+
+## Local developer checks
+
+The RAFT protocol test uses a mock worker and verifies bidirectional data transport, persistent connection, error propagation, and restart, without PyTorch.
+
+```bash
+g++ -std=c++23 -pthread -Icore tests/test_raft_worker.cpp core/RaftWorker.cpp -o /tmp/raft_transport_test
+IMAGE_ENGINE_PROJECT_ROOT="$PWD" IMAGE_ENGINE_RAFT_SCRIPT="$PWD/tests/mock_raft_worker.py" IMAGE_ENGINE_RAFT_PYTHON="$(command -v python3)" IMAGE_ENGINE_RAFT_DEVICE=cpu /tmp/raft_transport_test
+```
+
+Optional test for protected pixels and confidence using the mock EbSynth executable (requires OpenCV dev libraries):
+
+```bash
+chmod +x tests/mock_ebsynth.py
+g++ -std=c++23 -pthread -Icore tests/test_ebsynth_mask.cpp core/EbSynthEngine.cpp core/RaftWorker.cpp $(pkg-config --cflags --libs opencv4) -o /tmp/ebsynth_mask_test
+IMAGE_ENGINE_PROJECT_ROOT="$PWD" IMAGE_ENGINE_EBSYNTH="$PWD/tests/mock_ebsynth.py" /tmp/ebsynth_mask_test
+```
+
+Delivery validation: Vue production build, mock HTTP job submission/report/comparison and synchronized playback, C++ queue/transport smoke tests. Full native OpenCV/FLUX compilation and actual RAFT + EbSynth inference have not been tested on your WSL/GPU environment. The installer checks real RAFT inference on your selected device before reporting success.

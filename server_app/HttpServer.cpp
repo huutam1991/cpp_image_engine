@@ -172,6 +172,7 @@ JobRequest parse_job(const std::string& text)
     job.analysis_edge = static_cast<int>(read_number(body, "analysis_edge", 640, 1280));
     job.min_score = body.value("min_score", 80.0);
     job.propagation_coverage = body.value("propagation_coverage", 0.93);
+    job.motion_mode = body.value("motion_mode", std::string("farneback"));
     job.save_diagnostics = body.value("save_diagnostics", true);
     job.baseline = body.value("baseline", std::string{});
     job.selected_frame = body.value("selected_frame", std::string{"all"});

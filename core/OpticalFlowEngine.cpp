@@ -38,8 +38,25 @@ MotionField OpticalFlowEngine::analyze(const cv::Mat& previous, const cv::Mat& c
     cv::cvtColor(current, current_gray, cv::COLOR_BGR2GRAY);
 
     const cv::Mat forward = dense_flow(previous_gray, current_gray);
+    const cv::Mat backward = dense_flow(current_gray, previous_gray);
+    return from_flows(previous, current, forward, backward);
+}
+
+MotionField OpticalFlowEngine::from_flows(const cv::Mat& previous, const cv::Mat& current,
+                                         const cv::Mat& forward, const cv::Mat& backward)
+{
+    if (previous.empty() || current.empty() ||
+        previous.size() != current.size() || previous.type() != CV_8UC3 ||
+        current.type() != CV_8UC3 || forward.type() != CV_32FC2 ||
+        backward.type() != CV_32FC2 || forward.size() != current.size() ||
+        backward.size() != current.size())
+    {
+        throw std::invalid_argument("Bidirectional flow has invalid dimensions or type.");
+    }
+    cv::Mat current_gray;
+    cv::cvtColor(current, current_gray, cv::COLOR_BGR2GRAY);
     MotionField motion;
-    motion.backward = dense_flow(current_gray, previous_gray);
+    motion.backward = backward.clone();
     motion.sample_map.create(current.size(), CV_32FC2);
     motion.valid_mask = cv::Mat::zeros(current.size(), CV_8UC1);
 

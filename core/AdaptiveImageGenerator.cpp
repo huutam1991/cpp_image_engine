@@ -3,6 +3,8 @@
 #include "BatchImageGenerator.hpp"
 #include "SceneDetector.hpp"
 #include "TemporalConsistencyEngine.hpp"
+#include "EbSynthEngine.hpp"
+#include "RaftWorker.hpp"
 
 #include <nlohmann/json.hpp>
 #include <opencv2/imgcodecs.hpp>
@@ -10,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <fstream>
 #include <iostream>
 #include <iomanip>
@@ -106,8 +109,19 @@ fs::path AdaptiveImageGenerator::report_path(const fs::path& output)
 int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                                 const fs::path& output, std::size_t max_frames,
                                 int long_edge, int analysis_edge, double min_coverage,
-                                std::size_t max_flux_calls, const std::string& prompt)
+                                std::size_t max_flux_calls, const std::string& prompt,
+                                const std::string& motion_mode)
 {
+    const bool learned = motion_mode == "raft" || motion_mode == "raft_ebsynth";
+    const bool synthesize = motion_mode == "raft_ebsynth";
+    if ((!learned && motion_mode != "farneback") || (learned && analysis_edge > 768))
+    {
+        throw std::invalid_argument("Motion mode must be farneback, raft or raft_ebsynth; RAFT edge <= 768.");
+    }
+    if (learned)
+    {
+        RaftWorker::check_installation(synthesize);
+    }
     if (max_frames > 50000 || long_edge < 128 || long_edge > 2048 || long_edge % 32 ||
         analysis_edge < 160 || analysis_edge > 1280 || !std::isfinite(min_coverage) ||
         min_coverage < 0 || min_coverage > 1 || max_flux_calls > 50)
@@ -219,6 +233,9 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
         {"propagated_frames", 0}, {"review", 0},
         {"min_coverage", min_coverage}, {"analysis_edge", analysis_edge},
         {"generation_prompt", actual_prompt},
+        {"motion_mode", motion_mode}, {"raft_device", learned ? Json(RaftWorker::device()) : Json(nullptr)},
+        {"raft_pair_calls", 0}, {"ebsynth_calls", 0}, {"ebsynth_seconds", 0.0},
+        {"generation_seconds", 0.0},
         {"phase", "propagating"}, {"complete", false}, {"rows", Json::array()}
     };
     write_report(path, report);
@@ -227,6 +244,24 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
 
     try
     {
+        using Clock = std::chrono::steady_clock;
+        const auto started = Clock::now();
+        RaftWorker raft;
+        MotionPropagationEngine::FlowAnalyzer analyzer;
+        if (learned)
+        {
+            analyzer = [&](const cv::Mat& from, const cv::Mat& to)
+            {
+                const auto a = from.isContinuous() ? from : from.clone();
+                const auto b = to.isContinuous() ? to : to.clone();
+                std::vector<float> forward, backward;
+                raft.calculate(a.cols, a.rows, a.data, b.data, forward, backward);
+                const cv::Mat f(a.size(), CV_32FC2, forward.data());
+                const cv::Mat r(a.size(), CV_32FC2, backward.data());
+                update_count(report, "raft_pair_calls");
+                return OpticalFlowEngine::from_flows(a, b, f, r);
+            };
+        }
         cv::Size source_size, render_size, small_size;
         cv::Mat anchor_source, anchor_cartoon, previous_source, previous_cartoon, previous_mask;
         std::size_t scene_id = 0;
@@ -263,6 +298,9 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                 }
                 else
                 {
+                    // Close the RAFT GPU worker before FLUX to avoid competing
+                    // for the RTX 3060's 6 GiB VRAM. It restarts lazily afterwards.
+                    raft.stop();
                     const auto candidate = output / ".propagation" / "keyframe.png";
                     update_count(report, "flux_calls");
                     write_report(path, report);
@@ -300,12 +338,28 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
             else
             {
                 result = MotionPropagationEngine::propagate(anchor_source, anchor_cartoon,
-                             current, previous_source, previous_cartoon, previous_mask);
+                             current, previous_source, previous_cartoon, previous_mask,
+                             analyzer, synthesize);
                 method = "propagated";
+                if (synthesize)
+                {
+                    const auto synthesis_start = Clock::now();
+                    EbSynthEngine::repair(anchor_source, anchor_cartoon, current, result,
+                                          output / ".propagation" / "ebsynth_work");
+                    if (result.ebsynth_applied)
+                    {
+                        method = "ebsynth_repair";
+                        update_count(report, "ebsynth_calls");
+                        report["ebsynth_seconds"] = report.at("ebsynth_seconds").get<double>() +
+                            std::chrono::duration<double>(Clock::now() - synthesis_start).count();
+                    }
+                }
                 update_count(report, "propagated_frames");
             }
 
-            const bool review = result.coverage < min_coverage;
+            // Patch synthesis is an estimate, not proof of geometry. Always
+            // expose reconstructed frames for human review.
+            const bool review = result.coverage < min_coverage || result.ebsynth_applied;
             if (review)
             {
                 update_count(report, "review");
@@ -318,9 +372,12 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                 {"history_coverage", result.history_coverage}, {"background_lock", result.background_lock},
                 {"camera_dx", result.camera_supported ? Json(result.camera_dx) : Json(nullptr)},
                 {"camera_dy", result.camera_supported ? Json(result.camera_dy) : Json(nullptr)},
+                {"ebsynth_applied", result.ebsynth_applied},
+                {"synthesis_fraction", result.synthesis_fraction},
                 {"status", review ? "review" : "pass"}
             });
             report["processed_frames"] = i + 1;
+            report["generation_seconds"] = std::chrono::duration<double>(Clock::now() - started).count();
             previous_source = current;
             previous_cartoon = result.image;
             previous_mask = result.confidence;
@@ -332,6 +389,7 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                       << method << " | coverage " << result.coverage * 100.0 << "%\n";
         }
 
+        raft.stop();
         report["phase"] = "checking";
         write_report(path, report);
         if (TemporalConsistencyEngine::run(input, output, 0, analysis_edge, 80.0, false) != 0)
@@ -343,7 +401,9 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
         check >> consistency;
         report["consistency"] = {
             {"mean_score", consistency.at("mean_score")}, {"pass", consistency.at("pass")},
-            {"review", consistency.at("review")}, {"uncertain", consistency.at("uncertain")}
+            {"review", consistency.at("review")}, {"uncertain", consistency.at("uncertain")},
+            {"matched_frames", consistency.at("matched_frames")}, {"total_pairs", consistency.at("total_pairs")},
+            {"analysis_edge", consistency.at("analysis_edge")}, {"threshold", consistency.at("threshold")}
         };
         report["complete"] = true;
         report["phase"] = "completed";

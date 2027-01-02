@@ -266,6 +266,8 @@ std::vector<std::string> PipelineManager::make_command(const JobRequest& r) cons
     {
         if (r.max_frames > 50000 || r.long_edge < 128 || r.long_edge > 2048 ||
             r.long_edge % 32 != 0 || r.analysis_edge < 160 || r.analysis_edge > 1280 ||
+            (r.motion_mode != "farneback" && r.motion_mode != "raft" && r.motion_mode != "raft_ebsynth") ||
+            (r.motion_mode != "farneback" && r.analysis_edge > 768) ||
             !std::isfinite(r.propagation_coverage) || r.propagation_coverage < 0.0 ||
             r.propagation_coverage > 1.0 || r.max_flux_calls > 50 ||
             r.prompt.size() > 16000 || r.prompt.find('\0') != std::string::npos)
@@ -284,11 +286,7 @@ std::vector<std::string> PipelineManager::make_command(const JobRequest& r) cons
         args.insert(args.end(), {"propagate", input.string(), baseline.string(), output.string(),
             std::to_string(r.max_frames), std::to_string(r.long_edge),
             std::to_string(r.analysis_edge), std::to_string(r.propagation_coverage),
-            std::to_string(r.max_flux_calls)});
-        if (!r.prompt.empty())
-        {
-            args.push_back(r.prompt);
-        }
+            std::to_string(r.max_flux_calls), r.prompt, r.motion_mode});
     }
     else if (r.stage == "correction")
     {

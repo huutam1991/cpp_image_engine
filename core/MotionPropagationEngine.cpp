@@ -14,6 +14,8 @@ struct Candidate
     cv::Mat flow;
     cv::Mat reliable;
     cv::Mat locked;
+    cv::Mat risky;
+    cv::Mat active;
     cv::Vec2f camera{0, 0};
     bool supported = false;
 };
@@ -80,13 +82,19 @@ bool in_bounds(int x, int y, const cv::Vec2f& v, cv::Size size)
            y + v[1] >= 0 && y + v[1] <= size.height - 1;
 }
 
-Candidate candidate(const cv::Mat& source, const cv::Mat& current)
+Candidate candidate(const cv::Mat& source, const cv::Mat& current,
+                    const MotionPropagationEngine::FlowAnalyzer& analyzer, bool collect_risk = false)
 {
     Candidate result;
-    const auto motion = OpticalFlowEngine::analyze(source, current);
+    const auto motion = analyzer ? analyzer(source, current) : OpticalFlowEngine::analyze(source, current);
     result.flow = motion.backward.clone();
     result.reliable = cv::Mat::zeros(current.size(), CV_8UC1);
     result.locked = cv::Mat::zeros(current.size(), CV_8UC1);
+    if (collect_risk)
+    {
+        result.risky = cv::Mat::zeros(current.size(), CV_8UC1);
+        result.active = cv::Mat::zeros(current.size(), CV_8UC1);
+    }
 
     // Estimate a dominant SOURCE translation, never from independent AI frames.
     std::vector<float> xs, ys;
@@ -148,6 +156,21 @@ Candidate candidate(const cv::Mat& source, const cv::Mat& current)
             auto& valid = result.reliable.at<unsigned char>(y, x);
             const auto d = v - result.camera;
             const bool dense_valid = motion.valid_mask.at<unsigned char>(y, x) != 0;
+            if (collect_risk)
+            {
+                const auto original_change = result.supported ?
+                    error(camera_error.at<cv::Vec3b>(y, x)) :
+                    error(dense_error.at<cv::Vec3b>(y, x));
+                const bool active = original_change > 0.025f || std::hypot(d[0], d[1]) > 0.8f;
+                if (active)
+                {
+                    result.active.at<unsigned char>(y, x) = 255;
+                    if (!dense_valid || error(dense_error.at<cv::Vec3b>(y, x)) > 0.035f)
+                    {
+                        result.risky.at<unsigned char>(y, x) = 255;
+                    }
+                }
+            }
 
             // Lock background only when source color and local motion agree.
             if (result.supported && in_bounds(x, y, result.camera, current.size()) &&
@@ -182,7 +205,8 @@ double fraction(const cv::Mat& mask)
 PropagationResult MotionPropagationEngine::propagate(
     const cv::Mat& anchor_source, const cv::Mat& anchor_cartoon,
     const cv::Mat& current_source, const cv::Mat& previous_source,
-    const cv::Mat& previous_cartoon, const cv::Mat& previous_confidence)
+    const cv::Mat& previous_cartoon, const cv::Mat& previous_confidence,
+    const FlowAnalyzer& analyzer, bool collect_repair_mask)
 {
     if (anchor_source.empty() || anchor_cartoon.empty() ||
         anchor_source.size() != current_source.size() ||
@@ -212,7 +236,7 @@ PropagationResult MotionPropagationEngine::propagate(
         return result;
     }
 
-    const auto anchor = candidate(anchor_source, current_source);
+    const auto anchor = candidate(anchor_source, current_source, analyzer, collect_repair_mask);
     result.image = render(anchor_cartoon, anchor.flow);
     result.confidence = anchor.reliable.clone();
     result.anchor_coverage = fraction(anchor.reliable);
@@ -225,7 +249,7 @@ PropagationResult MotionPropagationEngine::propagate(
     if (result.anchor_coverage < 0.999 &&
         cv::norm(anchor_source, previous_source, cv::NORM_INF) != 0.0)
     {
-        const auto history = candidate(previous_source, current_source);
+        const auto history = candidate(previous_source, current_source, analyzer);
         cv::Mat history_mask, holes;
         cv::remap(previous_confidence, history_mask, map_from_flow(history.flow),
                   cv::Mat(), cv::INTER_NEAREST, cv::BORDER_CONSTANT, cv::Scalar(0));
@@ -242,5 +266,31 @@ PropagationResult MotionPropagationEngine::propagate(
         }
     }
     result.coverage = fraction(result.confidence);
+    if (collect_repair_mask)
+    {
+        // A small face can be visibly wrong even if whole-frame coverage is high.
+        // Include local residuals and motion boundaries, not only frame-level score.
+        cv::Mat untrusted, active_untrusted, risk;
+        cv::bitwise_not(result.confidence, untrusted);
+        cv::bitwise_and(untrusted, anchor.active, active_untrusted);
+        cv::bitwise_or(active_untrusted, anchor.risky, risk);
+
+        // Include adjacent contour pixels but never alter a locked static region.
+        cv::dilate(risk, risk, cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(9, 9)));
+        risk.setTo(cv::Scalar(0), anchor.locked);
+        // Remove tiny isolated speckles before invoking patch synthesis.
+        cv::Mat labels, stats, centres;
+        const int components = cv::connectedComponentsWithStats(risk, labels, stats, centres, 8, CV_32S);
+        result.repair_mask = cv::Mat::zeros(risk.size(), CV_8UC1);
+        for (int label = 1; label < components; ++label)
+        {
+            if (stats.at<int>(label, cv::CC_STAT_AREA) >= 24)
+            {
+                result.repair_mask.setTo(cv::Scalar(255), labels == label);
+            }
+        }
+        result.anchor_flow = anchor.flow;
+        result.background_mask = anchor.locked;
+    }
     return result;
 }

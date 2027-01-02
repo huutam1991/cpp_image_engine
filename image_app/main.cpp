@@ -143,10 +143,10 @@ int main(int argc, char** argv) try
 
     if (argc >= 2 && std::string(argv[1]) == "propagate")
     {
-        if (argc < 5 || argc > 11)
+        if (argc < 5 || argc > 12)
         {
             std::cerr << "Usage: " << argv[0]
-                      << " propagate INPUT KEYFRAME_DIR_OR_DASH OUTPUT [MAX_FRAMES] [LONG_EDGE] [ANALYSIS_EDGE] [MIN_COVERAGE] [MAX_FLUX_CALLS] [PROMPT]\n";
+                      << " propagate INPUT KEYFRAME_DIR_OR_DASH OUTPUT [MAX_FRAMES] [LONG_EDGE] [ANALYSIS_EDGE] [MIN_COVERAGE] [MAX_FLUX_CALLS] [PROMPT] [farneback|raft|raft_ebsynth]\n";
             return 1;
         }
 
@@ -156,7 +156,8 @@ int main(int argc, char** argv) try
             argc > 7 ? std::stoi(argv[7]) : 640,
             argc > 8 ? std::stod(argv[8]) : 0.93,
             argc > 9 ? parse_count(argv[9]) : 0,
-            argc > 10 ? argv[10] : "");
+            argc > 10 ? argv[10] : "",
+            argc > 11 ? argv[11] : "farneback");
     }
 
     if (argc >= 2 && std::string(argv[1]) == "correction")

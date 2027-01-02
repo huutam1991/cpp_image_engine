@@ -18,5 +18,6 @@ public:
                    int analysis_edge = 640,
                    double min_coverage = 0.93,
                    std::size_t max_flux_calls = 0,
-                   const std::string& prompt = "");
+                   const std::string& prompt = "",
+                   const std::string& motion_mode = "farneback");
 };
