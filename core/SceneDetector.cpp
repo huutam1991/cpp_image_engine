@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <charconv>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -92,7 +93,7 @@ static cv::Mat read_thumbnail(const fs::path& path)
 
 std::vector<SceneRange> SceneDetector::detect(
     const std::vector<fs::path>& frames,
-    double threshold)
+    double threshold, const std::vector<std::size_t>& forced_cuts)
 {
     if (frames.empty() || !std::isfinite(threshold) ||
         threshold <= 0.0 || threshold > 1.0)
@@ -115,7 +116,7 @@ std::vector<SceneRange> SceneDetector::detect(
         // Normalized mean absolute BGR difference (0 = identical).
         const double score = (means[0] + means[1] + means[2]) / (3.0 * 255.0);
 
-        if (score >= threshold)
+        if (score >= threshold || std::binary_search(forced_cuts.begin(), forced_cuts.end(), i))
         {
             current.last_frame = i - 1;
             scenes.push_back(current);
@@ -228,7 +229,37 @@ std::vector<SceneRange> SceneDetector::read_manifest(
 int SceneDetector::run(const fs::path& input_dir, double threshold)
 {
     const auto frames = list_frames(input_dir);
-    const auto scenes = detect(frames, threshold);
+    std::vector<std::size_t> cuts;
+    const auto cut_file = input_dir / ".frame_cuts";
+    if (fs::exists(cut_file))
+    {
+        if (fs::is_symlink(fs::symlink_status(cut_file)) || !fs::is_regular_file(cut_file))
+        {
+            throw std::runtime_error("Invalid extraction cut sidecar.");
+        }
+        std::ifstream in(cut_file);
+        if (!in)
+        {
+            throw std::runtime_error("Cannot read extraction cuts.");
+        }
+        std::string line;
+        while (std::getline(in, line))
+        {
+            std::size_t cut = 0;
+            const auto parsed = std::from_chars(line.data(), line.data() + line.size(), cut);
+            if (parsed.ec != std::errc{} || parsed.ptr != line.data() + line.size() ||
+                cut == 0 || cut >= frames.size() || (!cuts.empty() && cut <= cuts.back()))
+            {
+                throw std::runtime_error("Invalid extraction cut index.");
+            }
+            cuts.push_back(cut);
+        }
+        if (in.bad())
+        {
+            throw std::runtime_error("Cannot read extraction cuts.");
+        }
+    }
+    const auto scenes = detect(frames, threshold, cuts);
     const fs::path manifest = input_dir / "scenes.csv";
 
     write_manifest(manifest, scenes);

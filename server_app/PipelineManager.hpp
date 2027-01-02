@@ -2,6 +2,7 @@
 
 #include "LocalRegionCorrectionEngine.hpp"
 #include "BatchFrameRange.hpp"
+#include "VideoTimeRanges.hpp"
 #include "SamplingSettings.hpp"
 #include "CharacterGeometryPolicy.hpp"
 
@@ -33,6 +34,7 @@ struct JobRequest
     std::size_t max_repairs = 24;
     std::size_t max_flux_calls = 0;
     double fps = 0; // 0 = preserve all decoded source frames
+    std::vector<VideoTimeRange> video_ranges;
     double threshold = 0.20;
     std::size_t max_frames = 24;
     std::optional<BatchFrameRange> batch_range;

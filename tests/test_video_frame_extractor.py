@@ -16,7 +16,8 @@ int main(int argc, char** argv)
         const std::string operation = argv[1];
         if (operation == "extract")
         {
-            return VideoFrameExtractor::extract(argv[2], argv[3], std::stod(argv[4]));
+            return VideoFrameExtractor::extract(argv[2], argv[3], std::stod(argv[4]),
+                argc > 5 ? parse_video_ranges(argv[5]) : std::vector<VideoTimeRange>{});
         }
         const auto result = operation == "probe" ? VideoFrameExtractor::probe(argv[2])
                                                  : VideoFrameExtractor::extracted_rate(argv[2]);
@@ -85,14 +86,52 @@ def main():
                 extract(video, "fractional", 29.97, 60, ("29.97", "requested"))
                 assert subprocess.run([str(driver), "extract", str(video), str(root / "invalid"), "-1"],
                                       capture_output=True).returncode != 0
+        # Several disjoint intervals, entered out of order with overlaps.
+        # Pixel identity against full extraction proves no extra resampling.
+        selected_video = fixture("selected", "10", 30)
+        whole = extract(selected_video, "full_10", 0, 30)
+        selected = root / "selected_10"
+        run(str(driver), "extract", str(selected_video), str(selected), "0", "1200:1500,200:400,350:500")
+        expected_indices = [2, 3, 4, 12, 13, 14]
+        actual = sorted(selected.glob("frame_*.png"))
+        assert [p.name for p in actual] == [f"frame_{i:08}.png" for i in range(len(expected_indices))]
+        assert [p.read_bytes() for p in actual] == [(whole / f"frame_{i:08}.png").read_bytes() for i in expected_indices]
+        assert (selected / ".frame_cuts").read_text() == "3\n"
+        assert not (selected / ".selected_frame_segments.tmp").exists()
+        assert run(str(driver), "metadata", str(selected)).split()[1:] == ["10/1", "average"]
+
+        # Custom FPS uses the identical sampling grid as the full video, then
+        # selects intervals rather than restarting the sampling at each cut.
+        whole_20 = extract(selected_video, "full_20", 20, 60)
+        selected_20 = root / "selected_20"
+        run(str(driver), "extract", str(selected_video), str(selected_20), "20", "200:500,1200:1500")
+        indices_20 = [*range(4, 10), *range(24, 30)]
+        assert [p.read_bytes() for p in sorted(selected_20.glob("frame_*.png"))] == [
+            (whole_20 / f"frame_{i:08}.png").read_bytes() for i in indices_20]
+        assert (selected_20 / ".frame_cuts").read_text() == "6\n"
+        for invalid in ["500:200", "100:100", "-1:10", "0:50,", "0:604800001", "0:10;20:30"]:
+            assert subprocess.run([str(driver), "extract", str(selected_video), str(root / "invalid_range"),
+                                   "0", invalid], capture_output=True).returncode != 0
+        assert not (root / "invalid_range").exists()
+        assert subprocess.run([str(driver), "extract", str(selected_video), str(root / "outside"),
+                               "0", "5000:6000"], capture_output=True).returncode != 0
+
         variable = fixture("variable", "30", 30, variable=True)
         count = int(run("ffprobe", "-v", "error", "-select_streams", "V:0", "-count_frames",
                         "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", str(variable)))
         assert count == 30
         detected = probe(variable)
-        extract(variable, "native_vfr", 0, count, tuple(detected[1:]))
+        full_vfr = extract(variable, "native_vfr", 0, count, tuple(detected[1:]))
+        timestamps = [float(line) for line in run("ffprobe", "-v", "error", "-select_streams", "V:0",
+                     "-show_entries", "frame=best_effort_timestamp_time", "-of", "csv=p=0", str(variable)).splitlines()]
+        selected_vfr = root / "selected_vfr"
+        run(str(driver), "extract", str(variable), str(selected_vfr), "0", "100:300,700:1000")
+        expected = [i for i, t in enumerate(timestamps) if 0.1 <= t - timestamps[0] < 0.3 or 0.7 <= t - timestamps[0] < 1.0]
+        assert [p.read_bytes() for p in sorted(selected_vfr.glob("frame_*.png"))] == [
+            (full_vfr / f"frame_{i:08}.png").read_bytes() for i in expected]
+        assert (selected_vfr / ".frame_cuts").read_text() == str(sum(0.1 <= t - timestamps[0] < 0.3 for t in timestamps)) + "\n"
         assert run(str(driver), "metadata", str(root)) == ""
-        print("PASS: exact source FPS, native CFR/VFR counts, fractional/custom FPS, metadata, invalid rates, overwrite protection")
+        print("PASS: exact source FPS, native CFR/VFR counts, fractional/custom FPS, metadata, invalid rates, overwrite protection, disjoint CFR/VFR selection and cut indices")
 
 
 if __name__ == "__main__":

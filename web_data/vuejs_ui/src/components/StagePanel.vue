@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { api } from '../api.js'
+import VideoRangeSelector from './VideoRangeSelector.vue'
 import { stages, DEFAULT_SAMPLING_STEPS, MAX_SAMPLING_STEPS, validSamplingSteps } from '../workflow.js'
 
 const props = defineProps({
@@ -26,6 +27,7 @@ const form = reactive({
     prompt: '',
 })
 
+const extractionSelection = ref({ mode: 'all', ranges: [], start_ms: null })
 const sourceRate = ref(null)
 const sourcePending = ref(false)
 const sourceError = ref('')
@@ -54,6 +56,7 @@ watch(() => props.workspace.input_projects, (projects) =>
 
 watch(() => form.video, (video, old) =>
 {
+    extractionSelection.value = { mode: 'all', ranges: [], start_ms: null }
     const stem = (v) => v.replace(/\.[^.]+$/, '')
     if (!form.extractProject || form.extractProject === stem(old || ''))
     {
@@ -192,6 +195,11 @@ const validation = computed(() =>
         if (!props.workspace.videos.includes(form.video)) return 'Select an input video.'
         if (!validName(form.extractProject)) return 'Use a folder name with letters, numbers, underscores, hyphens or periods.'
         if (!useSource.value && (!Number.isFinite(form.fps) || form.fps < 0.01 || form.fps > 240)) return 'Custom FPS must be between 0.01 and 240.'
+        if (extractionSelection.value.mode === 'segments')
+        {
+            if (extractionSelection.value.start_ms !== null) return 'Mark the end of the current segment or cancel its start.'
+            if (!extractionSelection.value.ranges.length) return 'Select at least one segment or choose Entire video.'
+        }
         return ''
     }
 
@@ -232,6 +240,10 @@ function submit()
     else if (stage.value === 'extract')
     {
         Object.assign(body, { video: form.video, project: form.extractProject, fps: useSource.value ? 0 : form.fps })
+        if (extractionSelection.value.mode === 'segments')
+        {
+            body.ranges = extractionSelection.value.ranges
+        }
     }
     else if (stage.value === 'scene')
     {
@@ -290,6 +302,7 @@ function submit()
                         <option v-for="video in workspace.videos" :key="video" :value="video">{{ video }}</option>
                     </select>
                 </label>
+                <VideoRangeSelector v-if="form.video" :key="form.video" :video="form.video" v-model="extractionSelection" />
                 <div class="form-row">
                     <label>Frame folder <input v-model.trim="form.extractProject" required placeholder="video_1" /></label>
                     <label>FPS
@@ -304,7 +317,7 @@ function submit()
                     <span v-else-if="sourceError" class="field-note warning">{{ sourceError }}</span>
                     <button type="button" class="text-button" @click="resetFps">Use source FPS</button>
                 </div>
-                <p class="field-note">Output: input_image/{{ form.extractProject || '…' }} · {{ useSource ? 'Source — preserve every decoded frame' : (form.fps || '—') + ' FPS — resample' }}</p>
+                <p class="field-note">Output: input_image/{{ form.extractProject || '…' }} · {{ extractionSelection.mode === 'segments' ? 'Selected segments · ' : '' }}{{ useSource ? (extractionSelection.mode === 'segments' ? 'Source — preserve selected decoded frames' : 'Source — preserve every decoded frame') : (form.fps || '—') + ' FPS — resample' }}</p>
             </template>
 
             <template v-else>

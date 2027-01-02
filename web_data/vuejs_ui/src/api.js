@@ -49,6 +49,7 @@ const name = encodeURIComponent
 export const api = {
     health: () => request('/health'),
     workspace: () => request('/workspace'),
+    video: video => '/api/video/' + name(video),
     videoInfo: (video, signal) => request('/video-info/' + name(video), 'GET', undefined, signal),
     frameRate: (project, signal) => request('/frame-rate/' + name(project), 'GET', undefined, signal),
     jobs: () => request('/jobs'),

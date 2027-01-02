@@ -221,6 +221,10 @@ std::vector<std::string> PipelineManager::make_command(const JobRequest& r) cons
             workspace_path("input_video", r.video).string(),
             workspace_path("input_image", r.project).string(),
             r.fps == 0 ? "source" : std::string(buffer, formatted.ptr)});
+        if (!r.video_ranges.empty())
+        {
+            args.push_back(encode_video_ranges(r.video_ranges));
+        }
     }
     else if (r.stage == "scene")
     {

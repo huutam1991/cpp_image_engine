@@ -76,10 +76,10 @@ int main(int argc, char** argv) try
 
     if (argc >= 2 && std::string(argv[1]) == "extract")
     {
-        if (argc < 3 || argc > 5)
+        if (argc < 3 || argc > 6)
         {
             std::cerr << "Usage: " << argv[0]
-                      << " extract VIDEO [OUTPUT_DIR] [FPS|source]\n";
+                      << " extract VIDEO [OUTPUT_DIR] [FPS|source] [START_MS:END_MS,...]\n";
             return 1;
         }
 
@@ -101,7 +101,8 @@ int main(int argc, char** argv) try
             }
         }
 
-        return VideoFrameExtractor::extract(input_video, output_dir, fps);
+        return VideoFrameExtractor::extract(input_video, output_dir, fps,
+            argc > 5 ? parse_video_ranges(argv[5]) : std::vector<VideoTimeRange>{});
     }
 
     if (argc >= 2 && std::string(argv[1]) == "scene")

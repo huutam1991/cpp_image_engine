@@ -1,6 +1,7 @@
 #include "HttpServer.hpp"
 #include "PipelineManager.hpp"
 #include "VideoFrameExtractor.hpp"
+#include "VideoStream.hpp"
 #include "SceneDetector.hpp"
 #include "TemporalConsistencyEngine.hpp"
 #include "FrameCorrectionEngine.hpp"
@@ -175,6 +176,24 @@ JobRequest parse_job(const std::string& text)
         throw std::invalid_argument("Expected numeric FPS (0 = source).");
     }
     job.fps = body.value("fps", 0.0);
+    if (body.contains("ranges"))
+    {
+        const auto& ranges = body.at("ranges");
+        if (job.stage != "extract" || !ranges.is_array() || ranges.size() > MAX_VIDEO_RANGES)
+        {
+            throw std::invalid_argument("Expected up to 128 extraction intervals.");
+        }
+        for (const auto& range : ranges)
+        {
+            if (!range.is_object() || !range.contains("start_ms") || !range.contains("end_ms"))
+            {
+                throw std::invalid_argument("Each interval requires start_ms and end_ms.");
+            }
+            job.video_ranges.push_back({read_number(range, "start_ms", 0, MAX_VIDEO_TIME_MS),
+                read_number(range, "end_ms", 0, MAX_VIDEO_TIME_MS)});
+        }
+        job.video_ranges = normalize_video_ranges(std::move(job.video_ranges));
+    }
     job.threshold = body.value("threshold", 0.20);
     job.max_frames = static_cast<std::size_t>(read_number(body, "max_frames", 24, 1000000));
     if (job.stage == "batch" && (body.contains("first_frame") || body.contains("last_frame")))
@@ -465,6 +484,19 @@ int HttpServer::run(int port, const fs::path& executable,
             send_json(res, Json{{"fps", rate ? Json(rate->fps) : Json(nullptr)},
                 {"rate", rate ? Json(rate->rate) : Json(nullptr)},
                 {"kind", rate ? Json(rate->kind) : Json(nullptr)}});
+        });
+
+    // Serve only local input video files. The fixed-length provider allows
+    // cpp-httplib to answer byte Range requests without buffering entire videos.
+    server.Get(R"(/api/video/([A-Za-z0-9_.-]+))",
+        [&](const httplib::Request& req, httplib::Response& res)
+        {
+            const auto path = pipeline.workspace_path("input_video", req.matches[1].str());
+            const auto status = stream_video_file(path, res);
+            if (status != 200)
+            {
+                send_error(res, status, "Video not available.");
+            }
         });
 
     server.Get(R"(/api/frame-rate/([A-Za-z0-9_.-]+))",

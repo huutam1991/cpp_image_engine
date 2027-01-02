@@ -19,7 +19,8 @@ public:
 
     static std::vector<SceneRange> detect(
         const std::vector<std::filesystem::path>& frames,
-        double threshold = 0.25);
+        double threshold = 0.25,
+        const std::vector<std::size_t>& forced_cuts = {});
 
     static void write_manifest(
         const std::filesystem::path& path,

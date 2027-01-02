@@ -246,6 +246,104 @@ std::string probe_output(const fs::path& file)
     return output;
 }
 
+// Keep the selection on the source timeline (after optional FPS resampling).
+// A tiny tolerance avoids binary roundoff at exact millisecond boundaries.
+std::string range_expression(const VideoTimeRange& range)
+{
+    return "gte(t*1000+0.000001," + std::to_string(range.start_ms) +
+        ")*lt(t*1000+0.000001," + std::to_string(range.end_ms) + ")";
+}
+
+std::string selection_filter(const std::vector<VideoTimeRange>& ranges,
+                             const std::string& fps_filter)
+{
+    std::string filter = "setpts=PTS-STARTPTS";
+    if (!fps_filter.empty())
+    {
+        filter += "," + fps_filter;
+    }
+    filter += ",select='";
+    for (std::size_t i = 0; i < ranges.size(); ++i)
+    {
+        if (i)
+        {
+            filter += '+';
+        }
+        filter += range_expression(ranges[i]);
+    }
+    filter += "'";
+    // Tag each emitted frame with its selected segment, then write tags to
+    // stdout. The child redirects stdout to a temporary sidecar, not its log.
+    for (std::size_t i = 0; i < ranges.size(); ++i)
+    {
+        filter += ",metadata=mode=add:key=image_engine.segment:value=" +
+            std::to_string(i) + ":enable='" + range_expression(ranges[i]) + "'";
+    }
+    filter += ",metadata=mode=print:key=image_engine.segment:file='pipe\\:1'";
+    return filter;
+}
+
+void save_selection_cuts(const fs::path& target, const fs::path& tags,
+                         std::size_t frame_count, std::size_t segment_count)
+{
+    std::ifstream in(tags);
+    if (!in)
+    {
+        throw std::runtime_error("Cannot read extraction segment metadata.");
+    }
+    std::vector<std::size_t> cuts;
+    std::string line;
+    std::optional<std::size_t> previous;
+    std::size_t index = 0;
+    std::size_t observed_segments = 0;
+    constexpr std::string_view prefix = "image_engine.segment=";
+    while (std::getline(in, line))
+    {
+        if (!line.starts_with(prefix))
+        {
+            continue;
+        }
+        std::size_t segment = 0;
+        const auto value = std::string_view(line).substr(prefix.size());
+        const auto parsed = std::from_chars(value.data(), value.data() + value.size(), segment);
+        if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() ||
+            segment >= segment_count || (previous && segment < *previous))
+        {
+            throw std::runtime_error("Invalid extraction segment metadata.");
+        }
+        if (!previous || segment != *previous)
+        {
+            ++observed_segments;
+            if (previous)
+            {
+                cuts.push_back(index);
+            }
+        }
+        previous = segment;
+        ++index;
+    }
+    if (in.bad() || index != frame_count)
+    {
+        throw std::runtime_error("Extraction segment metadata does not match the output frames.");
+    }
+    in.close();
+    fs::remove(tags);
+    if (observed_segments < segment_count)
+    {
+        std::cout << "Selected intervals without frames: " << segment_count - observed_segments << '\n';
+    }
+    std::ofstream out(target / ".frame_cuts");
+    for (const auto cut : cuts)
+    {
+        out << cut << '\n';
+    }
+    out.close();
+    if (!out)
+    {
+        throw std::runtime_error("Cannot save extraction cuts.");
+    }
+}
+
 void save_rate(const fs::path& target, const VideoFrameRate& rate)
 {
     // Keep a simple sidecar with the exact rational/decimal string. Existing
@@ -316,8 +414,9 @@ std::optional<VideoFrameRate> VideoFrameExtractor::extracted_rate(const fs::path
 
 int VideoFrameExtractor::extract(const fs::path& input_video,
                                  const fs::path& output_dir,
-                                 double fps)
+                                 double fps, const std::vector<VideoTimeRange>& requested_ranges)
 {
+    const auto ranges = normalize_video_ranges(requested_ranges);
     if (!fs::is_regular_file(input_video))
     {
         throw std::runtime_error("Video file not found: " + input_video.string());
@@ -378,9 +477,15 @@ int VideoFrameExtractor::extract(const fs::path& input_video,
         "-sn",
         "-dn"
     };
-    if (fps != 0)
+    const std::string fps_filter = fps != 0 ? "fps=" + rate->rate + ":start_time=0" : "";
+    if (!ranges.empty())
     {
-        args.insert(args.end(), {"-vf", "fps=" + rate->rate + ":start_time=0"});
+        args.insert(args.end(), {"-vf", selection_filter(ranges, fps_filter)});
+        std::cout << "Extracting " << ranges.size() << " selected intervals.\n";
+    }
+    else if (!fps_filter.empty())
+    {
+        args.insert(args.end(), {"-vf", fps_filter});
     }
     args.insert(args.end(), {
         "-vsync", "0", "-c:v", "png", "-pix_fmt", "rgb24", "-compression_level", "3",
@@ -388,7 +493,15 @@ int VideoFrameExtractor::extract(const fs::path& input_video,
     });
     auto argv = argv_for(args);
     pid_t pid = 0;
-    const int error = posix_spawnp(&pid, argv[0], nullptr, nullptr, argv.data(), environ);
+    const auto tags = target / ".selected_frame_segments.tmp";
+    SpawnActions actions;
+    if (!ranges.empty())
+    {
+        check_spawn(posix_spawn_file_actions_addopen(&actions.actions, STDOUT_FILENO,
+            tags.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600));
+    }
+    const int error = posix_spawnp(&pid, argv[0], ranges.empty() ? nullptr : &actions.actions,
+        nullptr, argv.data(), environ);
     if (error != 0)
     {
         throw std::system_error(error, std::generic_category(), "Cannot start ffmpeg");
@@ -406,7 +519,15 @@ int VideoFrameExtractor::extract(const fs::path& input_video,
         }
         if (count == 0)
         {
+            if (!ranges.empty())
+            {
+                fs::remove(tags);
+            }
             throw std::runtime_error("FFmpeg produced no frames.");
+        }
+        if (!ranges.empty())
+        {
+            save_selection_cuts(target, tags, count, ranges.size());
         }
         if (rate)
         {
@@ -415,6 +536,10 @@ int VideoFrameExtractor::extract(const fs::path& input_video,
         std::cout << "Extracted " << count << " frames at "
                   << (rate ? rate->rate : "native (unknown FPS)") << " FPS into " << target << '\n';
         return 0;
+    }
+    if (!ranges.empty())
+    {
+        fs::remove(tags);
     }
     if (WIFEXITED(status))
     {

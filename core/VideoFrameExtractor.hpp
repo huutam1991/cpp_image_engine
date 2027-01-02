@@ -1,5 +1,7 @@
 #pragma once
 
+#include "VideoTimeRanges.hpp"
+
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -21,5 +23,6 @@ public:
     // 0 = preserve every decoded source frame. Positive = resample to the requested FPS.
     static int extract(const std::filesystem::path& input_video,
                        const std::filesystem::path& output_dir,
-                       double fps = 0);
+                       double fps = 0,
+                       const std::vector<VideoTimeRange>& ranges = {});
 };
