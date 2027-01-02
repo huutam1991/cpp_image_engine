@@ -2,22 +2,12 @@
 
 #include <array>
 #include <cerrno>
-#include <chrono>
-#include <csignal>
 #include <cstdint>
 #include <cstdlib>
-#include <cstring>
 #include <iostream>
-#include <poll.h>
-#include <spawn.h>
 #include <stdexcept>
-#include <system_error>
-#include <sys/socket.h>
-#include <sys/wait.h>
-#include <thread>
 #include <unistd.h>
 
-extern char** environ;
 namespace fs = std::filesystem;
 
 namespace
@@ -31,14 +21,6 @@ fs::path configured_path(const char* variable, const fs::path& fallback)
     return fallback;
 }
 
-void checked(int code, const char* label)
-{
-    if (code)
-    {
-        throw std::system_error(code, std::generic_category(), label);
-    }
-}
-
 void require_file(const fs::path& path, bool executable)
 {
     if (!fs::is_regular_file(path) || (executable && access(path.c_str(), X_OK) != 0))
@@ -47,28 +29,7 @@ void require_file(const fs::path& path, bool executable)
                                  ". Run bash install_library.sh.");
     }
 }
-void wait_ready(int fd, short events)
-{
-    struct pollfd pfd{fd, events, 0};
-    int n;
-    do
-    {
-        n = poll(&pfd, 1, 300000);
-    }
-    while (n < 0 && errno == EINTR);
-    if (n == 0)
-    {
-        throw std::runtime_error("RAFT worker timed out after 300 seconds.");
-    }
-    if (n < 0)
-    {
-        throw std::system_error(errno, std::generic_category(), "poll RAFT worker");
-    }
-    if (!(pfd.revents & events))
-    {
-        throw std::runtime_error("RAFT worker closed its connection. Check worker log.");
-    }
-}
+
 }
 
 fs::path RaftWorker::project_root()
@@ -125,141 +86,19 @@ RaftWorker::~RaftWorker()
 
 void RaftWorker::start()
 {
-    if (child_ > 0)
+    if (process_.running())
     {
         return;
     }
     check_installation(false);
-    const std::string python = python_path().string();
-    const std::string script = script_path().string();
-    const std::string target = device();
-    const std::string cache = (project_root() / "third_party/motion/torch_cache").string();
-
-    int pair[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) != 0)
-    {
-        throw std::system_error(errno, std::generic_category(), "socketpair");
-    }
-    posix_spawn_file_actions_t actions;
-    const int init = posix_spawn_file_actions_init(&actions);
-    if (init)
-    {
-        close(pair[0]);
-        close(pair[1]);
-        checked(init, "RAFT spawn actions");
-    }
-    try
-    {
-        checked(posix_spawn_file_actions_adddup2(&actions, pair[1], STDIN_FILENO), "RAFT stdin");
-        checked(posix_spawn_file_actions_adddup2(&actions, pair[1], STDOUT_FILENO), "RAFT stdout");
-        checked(posix_spawn_file_actions_addclose(&actions, pair[0]), "RAFT close parent socket");
-        checked(posix_spawn_file_actions_addclose(&actions, pair[1]), "RAFT close child socket");
-        std::array<char*, 8> argv{
-            const_cast<char*>(python.c_str()), const_cast<char*>("-u"),
-            const_cast<char*>(script.c_str()), const_cast<char*>("--device"),
-            const_cast<char*>(target.c_str()), const_cast<char*>("--cache"),
-            const_cast<char*>(cache.c_str()), nullptr
-        };
-        pid_t pid = -1;
-        checked(posix_spawn(&pid, python.c_str(), &actions, nullptr, argv.data(), environ), "start RAFT");
-        child_ = pid;
-        socket_ = pair[0];
-    }
-    catch (...)
-    {
-        posix_spawn_file_actions_destroy(&actions);
-        close(pair[0]);
-        close(pair[1]);
-        throw;
-    }
-    posix_spawn_file_actions_destroy(&actions);
-    close(pair[1]);
-
-    try
-    {
-        std::array<char, 4> hello{};
-        read_bytes(hello.data(), hello.size());
-        if (std::memcmp(hello.data(), "RF01", hello.size()) != 0)
-        {
-            throw std::runtime_error("Invalid RAFT worker handshake.");
-        }
-        std::cout << "RAFT-Small ready on " << target << '\n';
-    }
-    catch (...)
-    {
-        stop();
-        throw;
-    }
+    process_.start(python_path(), script_path(), device(),
+        project_root() / "third_party/motion/torch_cache", "RF01");
+    std::cout << "RAFT-Small ready on " << device() << '\n';
 }
 
 void RaftWorker::stop() noexcept
 {
-    if (socket_ >= 0)
-    {
-        shutdown(socket_, SHUT_RDWR);
-        close(socket_);
-        socket_ = -1;
-    }
-    if (child_ <= 0)
-    {
-        return;
-    }
-    int status = 0;
-    for (int i = 0; i < 40; ++i)
-    {
-        const auto result = waitpid(child_, &status, WNOHANG);
-        if (result == child_ || (result < 0 && errno == ECHILD))
-        {
-            child_ = -1;
-            return;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    kill(child_, SIGKILL);
-    while (waitpid(child_, &status, 0) < 0 && errno == EINTR)
-    {
-    }
-    child_ = -1;
-}
-
-void RaftWorker::send_bytes(const void* data, std::size_t size)
-{
-    auto* cursor = static_cast<const unsigned char*>(data);
-    while (size)
-    {
-        wait_ready(socket_, POLLOUT);
-        const auto n = send(socket_, cursor, size, MSG_NOSIGNAL | MSG_DONTWAIT);
-        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
-        {
-            continue;
-        }
-        if (n <= 0)
-        {
-            throw std::runtime_error("RAFT worker write failed.");
-        }
-        cursor += n;
-        size -= static_cast<std::size_t>(n);
-    }
-}
-
-void RaftWorker::read_bytes(void* data, std::size_t size)
-{
-    auto* cursor = static_cast<unsigned char*>(data);
-    while (size)
-    {
-        wait_ready(socket_, POLLIN);
-        const auto n = recv(socket_, cursor, size, MSG_DONTWAIT);
-        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
-        {
-            continue;
-        }
-        if (n <= 0)
-        {
-            throw std::runtime_error("RAFT worker read failed. Check worker log.");
-        }
-        cursor += n;
-        size -= static_cast<std::size_t>(n);
-    }
+    process_.stop();
 }
 
 void RaftWorker::calculate(int width, int height,
@@ -278,12 +117,12 @@ void RaftWorker::calculate(int width, int height,
     start();
     try
     {
-        send_bytes(header.data(), sizeof(header));
-        send_bytes(previous, pixels * 3);
-        send_bytes(current, pixels * 3);
+        process_.send_bytes(header.data(), sizeof(header));
+        process_.send_bytes(previous, pixels * 3);
+        process_.send_bytes(current, pixels * 3);
 
         std::array<std::uint32_t, 2> response{};
-        read_bytes(response.data(), sizeof(response));
+        process_.read_bytes(response.data(), sizeof(response));
         if (response[0] != 0)
         {
             if (response[1] > 65536)
@@ -291,7 +130,7 @@ void RaftWorker::calculate(int width, int height,
                 throw std::runtime_error("Invalid RAFT error response.");
             }
             std::string error(response[1], '\0');
-            read_bytes(error.data(), error.size());
+            process_.read_bytes(error.data(), error.size());
             throw std::runtime_error("RAFT: " + error);
         }
         if (response[1] != pixels * 4 * sizeof(float))
@@ -300,8 +139,8 @@ void RaftWorker::calculate(int width, int height,
         }
         forward.resize(pixels * 2);
         backward.resize(pixels * 2);
-        read_bytes(forward.data(), forward.size() * sizeof(float));
-        read_bytes(backward.data(), backward.size() * sizeof(float));
+        process_.read_bytes(forward.data(), forward.size() * sizeof(float));
+        process_.read_bytes(backward.data(), backward.size() * sizeof(float));
     }
     catch (...)
     {

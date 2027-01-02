@@ -43,6 +43,9 @@ struct JobRequest
     double local_risk_threshold = 0.12;
     double motion_threshold_px = 6.0;
     bool preserve_background = true;
+    double foreground_threshold = 0.35;
+    int foreground_guard = 8;
+    bool reuse_refresh = true;
     bool save_diagnostics = true;
 };
 

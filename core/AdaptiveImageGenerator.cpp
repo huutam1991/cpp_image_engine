@@ -1,5 +1,6 @@
 #include "AdaptiveImageGenerator.hpp"
 #include "AdaptiveKeyframeEngine.hpp"
+#include "ForegroundBackgroundEngine.hpp"
 #include "MotionPropagationEngine.hpp"
 #include "BatchImageGenerator.hpp"
 #include "SceneDetector.hpp"
@@ -16,6 +17,7 @@
 #include <chrono>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
@@ -99,9 +101,9 @@ void update_count(Json& report, const char* key)
 }
 }
 
-fs::path AdaptiveImageGenerator::report_path(const fs::path& output, bool adaptive)
+fs::path AdaptiveImageGenerator::report_path(const fs::path& output, bool adaptive, bool segmentation)
 {
-    const auto folder = output / (adaptive ? ".adaptive" : ".propagation");
+    const auto folder = output / (segmentation ? ".segmentation" : adaptive ? ".adaptive" : ".propagation");
     reject_link(output);
     reject_link(folder);
     reject_link(folder / "report.json");
@@ -112,8 +114,18 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                                 const fs::path& output, std::size_t max_frames,
                                 int long_edge, int analysis_edge, double min_coverage,
                                 std::size_t max_flux_calls, const std::string& prompt,
-                                const std::string& motion_mode, const AdaptiveKeyframeSettings* adaptive)
+                                const std::string& motion_mode, const AdaptiveKeyframeSettings* adaptive,
+                                const SegmentationSettings* segmentation)
 {
+    if (segmentation)
+    {
+        ForegroundBackgroundEngine::validate(*segmentation);
+        if (!adaptive || motion_mode == "raft_ebsynth" || analysis_edge > 768)
+        {
+            throw std::invalid_argument("Segmentation requires adaptive settings and RAFT/Farneback, analysis edge <= 768.");
+        }
+        SegmentationWorker::check_installation();
+    }
     if (adaptive)
     {
         AdaptiveKeyframePolicy::validate(*adaptive);
@@ -189,6 +201,30 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
             }
         }
     }
+    if (segmentation && reuse)
+    {
+        for (const auto* folder : {".segmentation", ".adaptive", ".propagation"})
+        {
+            const auto metadata = baseline / folder;
+            reject_link(metadata);
+            const auto report_file = metadata / "report.json";
+            if (!regular(report_file))
+            {
+                continue;
+            }
+            std::ifstream in(report_file);
+            const auto donor_report = Json::parse(in);
+            if (donor_report.value("input_project", source.filename().string()) != source.filename().string())
+            {
+                throw std::invalid_argument("Donor belongs to a different source project.");
+            }
+            if (actual_prompt.empty())
+            {
+                actual_prompt = donor_report.value("generation_prompt", std::string{});
+            }
+            break;
+        }
+    }
     if (actual_prompt.empty())
     {
         actual_prompt = BatchImageGenerator::default_prompt();
@@ -231,9 +267,13 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
     {
         throw std::runtime_error("Output directory already exists or cannot be created.");
     }
-    const auto work = output / (adaptive ? ".adaptive" : ".propagation");
+    const auto work = output / (segmentation ? ".segmentation" : adaptive ? ".adaptive" : ".propagation");
     fs::create_directory(work);
-    const auto path = report_path(output, adaptive != nullptr);
+    const auto path = report_path(output, adaptive != nullptr, segmentation != nullptr);
+    if (segmentation)
+    {
+        fs::create_directory(work / "masks");
+    }
     Json report{
         {"input_project", source.filename().string()},
         {"baseline_project", reuse ? fs::canonical(baseline).filename().string() : ""},
@@ -263,6 +303,15 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
             {"preserve_background", adaptive->preserve_background}
         };
     }
+    if (segmentation)
+    {
+        report["segmentation_model"] = "LR-ASPP MobileNetV3 / CPU";
+        report["segmentation_settings"] = {{"threshold", segmentation->threshold},
+            {"guard_px", segmentation->guard_px}, {"reuse_refresh", segmentation->reuse_refresh}};
+        report["segmentation_calls"] = 0;
+        report["reused_refreshes"] = 0;
+        report["segmentation_seconds"] = 0.0;
+    }
     write_report(path, report);
     std::cout << "Propagated 0/" << count << " frames; " << needed
               << " new scene anchors required.\n";
@@ -272,6 +321,21 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
         using Clock = std::chrono::steady_clock;
         const auto started = Clock::now();
         RaftWorker raft;
+        std::unique_ptr<ForegroundBackgroundEngine> layer_engine;
+        MotionLayerFrame anchor_layer, previous_layer;
+        if (segmentation)
+        {
+            layer_engine = std::make_unique<ForegroundBackgroundEngine>(*segmentation);
+        }
+        const auto infer_layer = [&](const cv::Mat& image)
+        {
+            const auto start = Clock::now();
+            auto mask = layer_engine->foreground(image);
+            report["segmentation_calls"] = layer_engine->calls();
+            report["segmentation_seconds"] = report.at("segmentation_seconds").get<double>() +
+                std::chrono::duration<double>(Clock::now() - start).count();
+            return mask;
+        };
         MotionPropagationEngine::FlowAnalyzer analyzer;
         if (learned)
         {
@@ -334,6 +398,15 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                 throw std::runtime_error("Input frame dimensions changed.");
             }
             const auto current = resize_source(raw, small_size);
+            MotionLayerFrame current_layer;
+            const bool new_scene = i == scene.first_frame;
+            const bool repeated = layer_engine && !new_scene && cv::norm(previous_source, current, cv::NORM_INF) == 0.0;
+            if (layer_engine)
+            {
+                current_layer.foreground = repeated ? previous_layer.foreground : infer_layer(current);
+                current_layer.guard = layer_engine->guard(current_layer.foreground, {});
+            }
+            bool refreshed = false;
             PropagationResult result;
             std::string method;
             AdaptiveKeyframeMetrics metrics;
@@ -392,9 +465,10 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
             }
             else
             {
+                const MotionLayerInput layers{anchor_layer, previous_layer, current_layer};
                 result = MotionPropagationEngine::propagate(anchor_source, anchor_cartoon,
                              current, previous_source, previous_cartoon, previous_mask,
-                             analyzer, synthesize || adaptive != nullptr);
+                             analyzer, synthesize || adaptive != nullptr, layer_engine ? &layers : nullptr);
                 method = "propagated";
                 if (adaptive)
                 {
@@ -409,24 +483,44 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                         result.repair_mask = pending_repair;
                         result.camera_supported = pending_camera_supported;
                     }
+                    // A cached same-frame donor does not consume the reserved
+                    // FLUX budget. Policy still applies its normal gap/risk rules.
+                    const auto cached_path = baseline / frames[i].filename();
+                    const bool cached_refresh = segmentation && segmentation->reuse_refresh &&
+                        reuse && regular(cached_path);
                     decision = AdaptiveKeyframePolicy::decide(*adaptive, metrics,
-                        age_before, min_coverage, report.at("flux_calls").get<std::size_t>(),
-                        max_flux_calls, remaining_scene_calls);
+                        age_before, min_coverage,
+                        cached_refresh ? 0 : report.at("flux_calls").get<std::size_t>(),
+                        cached_refresh ? 1 : max_flux_calls, cached_refresh ? 0 : remaining_scene_calls);
                     if (decision.generate)
                     {
-                        std::cout << "Adaptive FLUX anchor at frame " << i << " | "
+                        std::cout << (cached_refresh ? "Reused segmented anchor at frame " : "Adaptive FLUX anchor at frame ") << i << " | "
                                   << decision.reason << " | previous anchor " << anchor_index << '\n';
                         // Match the actual initial keyframe when a previously generated
                         // scene start is reused at another configured long edge.
-                        auto fresh = generate_anchor(i, std::max(render_size.width, render_size.height));
+                        auto fresh = cached_refresh ? load(cached_path) :
+                            generate_anchor(i, std::max(render_size.width, render_size.height));
                         if (fresh.size() != render_size || fresh.type() != anchor_cartoon.type())
                         {
                             throw std::runtime_error("Adaptive anchor size differs from first keyframe.");
+                        }
+                        if (layer_engine)
+                        {
+                            // The fresh stylized silhouette can be wider than the source.
+                            // Never paste old background over a new person's arm or hair.
+                            current_layer.cartoon = infer_layer(resize_source(fresh, small_size));
+                            current_layer.guard = layer_engine->guard(current_layer.foreground, current_layer.cartoon);
+                            if (!result.background_mask.empty())
+                            {
+                                result.background_mask = result.background_mask.clone();
+                                result.background_mask.setTo(cv::Scalar(0), current_layer.guard);
+                            }
                         }
                         if (adaptive->preserve_background)
                         {
                             retained_background = AdaptiveKeyframeEngine::preserve_static_background(result, fresh);
                         }
+                        refreshed = true;
                         anchor_source = current;
                         anchor_cartoon = fresh;
                         anchor_index = i;
@@ -435,9 +529,18 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                         result.coverage = result.anchor_coverage = 1.0;
                         result.history_coverage = 0.0;
                         // A new anchor provides pixels but is not proof of accuracy.
-                        method = "adaptive_keyframe";
-                        update_count(report, "new_keyframes");
-                        update_count(report, "adaptive_keyframes");
+                        if (cached_refresh)
+                        {
+                            method = "segmented_reused_anchor";
+                            update_count(report, "reused_keyframes");
+                            update_count(report, "reused_refreshes");
+                        }
+                        else
+                        {
+                            method = "adaptive_keyframe";
+                            update_count(report, "new_keyframes");
+                            update_count(report, "adaptive_keyframes");
+                        }
                         report["anchor_frames"].push_back(i);
                     }
                     else if (decision.budget_limited)
@@ -470,16 +573,47 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                             std::chrono::duration<double>(Clock::now() - synthesis_start).count();
                     }
                 }
-                if (method != "adaptive_keyframe")
+                if (method != "adaptive_keyframe" && method != "segmented_reused_anchor")
                 {
                     update_count(report, "propagated_frames");
                 }
             }
 
+            if (layer_engine)
+            {
+                // Infer the actual output silhouette as well as the original.
+                // For an unchanged repeated output reuse the previous mask.
+                if (current_layer.cartoon.empty())
+                {
+                    if (repeated && cv::norm(previous_cartoon, result.image, cv::NORM_INF) == 0.0)
+                    {
+                        current_layer.cartoon = previous_layer.cartoon;
+                    }
+                    else
+                    {
+                        current_layer.cartoon = infer_layer(resize_source(result.image, small_size));
+                    }
+                    current_layer.guard = layer_engine->guard(current_layer.foreground, current_layer.cartoon);
+                }
+                if (new_scene || refreshed)
+                {
+                    anchor_layer = current_layer;
+                }
+                previous_layer = current_layer;
+                cv::Mat locked = result.background_mask.clone();
+                if (!locked.empty())
+                {
+                    locked.setTo(cv::Scalar(0), current_layer.guard);
+                }
+                ForegroundBackgroundEngine::write_preview(
+                    ForegroundBackgroundEngine::mask_path(output, frames[i].filename().string()),
+                    current, current_layer.foreground, current_layer.guard, locked);
+            }
+
             // Patch synthesis is an estimate, not proof of geometry. Always
             // expose reconstructed frames for human review.
             const bool review = result.coverage < min_coverage || result.ebsynth_applied ||
-                (adaptive && decision.requested);
+                (adaptive && decision.requested) || (segmentation && !refreshed && result.layer_conflict > 0.005);
             if (review)
             {
                 update_count(report, "review");
@@ -510,12 +644,20 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
                 row["budget_limited"] = decision.budget_limited;
                 row["anchor_deferred"] = decision.requested && !decision.generate && !decision.budget_limited;
             }
+            if (layer_engine)
+            {
+                auto& row = report["rows"].back();
+                row["foreground_fraction"] = ForegroundBackgroundEngine::fraction(current_layer.foreground);
+                row["protected_fraction"] = ForegroundBackgroundEngine::fraction(current_layer.guard);
+                row["layer_conflict"] = result.layer_conflict;
+                row["mask_preview"] = true;
+            }
             report["processed_frames"] = i + 1;
             report["generation_seconds"] = std::chrono::duration<double>(Clock::now() - started).count();
             previous_source = current;
             previous_cartoon = result.image;
             previous_mask = result.confidence;
-            if (i < 24 || (i + 1) % 10 == 0 || i + 1 == count || method == "adaptive_keyframe")
+            if (i < 24 || (i + 1) % 10 == 0 || i + 1 == count || refreshed)
             {
                 write_report(path, report);
             }
@@ -524,6 +666,10 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
         }
 
         raft.stop();
+        if (layer_engine)
+        {
+            layer_engine->stop();
+        }
         report["phase"] = "checking";
         write_report(path, report);
         if (TemporalConsistencyEngine::run(input, output, 0, analysis_edge, 80.0, false) != 0)

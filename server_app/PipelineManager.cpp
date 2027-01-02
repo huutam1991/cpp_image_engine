@@ -262,7 +262,7 @@ std::vector<std::string> PipelineManager::make_command(const JobRequest& r) cons
             std::to_string(r.max_pairs), std::to_string(r.analysis_edge),
             std::to_string(r.min_score), r.save_diagnostics ? "1" : "0"});
     }
-    else if (r.stage == "propagate" || r.stage == "adaptive")
+    else if (r.stage == "propagate" || r.stage == "adaptive" || r.stage == "segmentation")
     {
         if (r.max_frames > 50000 || r.long_edge < 128 || r.long_edge > 2048 ||
             r.long_edge % 32 != 0 || r.analysis_edge < 160 || r.analysis_edge > 1280 ||
@@ -274,7 +274,7 @@ std::vector<std::string> PipelineManager::make_command(const JobRequest& r) cons
         {
             throw std::invalid_argument("Invalid propagation settings.");
         }
-        if (r.stage == "adaptive" &&
+        if ((r.stage == "adaptive" || r.stage == "segmentation") &&
             (r.motion_mode == "raft_ebsynth" || r.min_anchor_gap < 1 ||
              r.max_anchor_gap < r.min_anchor_gap || r.max_anchor_gap > 240 ||
              !std::isfinite(r.local_risk_threshold) || r.local_risk_threshold < 0.01 ||
@@ -282,6 +282,13 @@ std::vector<std::string> PipelineManager::make_command(const JobRequest& r) cons
              r.motion_threshold_px < 0.5 || r.motion_threshold_px > 100.0))
         {
             throw std::invalid_argument("Invalid adaptive keyframe settings.");
+        }
+        if (r.stage == "segmentation" &&
+            (r.analysis_edge > 768 || !std::isfinite(r.foreground_threshold) ||
+             r.foreground_threshold < 0.10 || r.foreground_threshold > 0.90 ||
+             r.foreground_guard < 2 || r.foreground_guard > 32))
+        {
+            throw std::invalid_argument("Invalid foreground/background settings.");
         }
         const auto input = workspace_path("input_image", r.project);
         const auto output = workspace_path("output_image", r.output);
@@ -296,11 +303,16 @@ std::vector<std::string> PipelineManager::make_command(const JobRequest& r) cons
             std::to_string(r.max_frames), std::to_string(r.long_edge),
             std::to_string(r.analysis_edge), std::to_string(r.propagation_coverage),
             std::to_string(r.max_flux_calls), r.prompt, r.motion_mode});
-        if (r.stage == "adaptive")
+        if (r.stage == "adaptive" || r.stage == "segmentation")
         {
             args.insert(args.end(), {std::to_string(r.min_anchor_gap), std::to_string(r.max_anchor_gap),
                 std::to_string(r.local_risk_threshold), std::to_string(r.motion_threshold_px),
                 r.preserve_background ? "1" : "0"});
+        }
+        if (r.stage == "segmentation")
+        {
+            args.insert(args.end(), {std::to_string(r.foreground_threshold),
+                std::to_string(r.foreground_guard), r.reuse_refresh ? "1" : "0"});
         }
     }
     else if (r.stage == "local_scan" || r.stage == "local_repair")
@@ -542,7 +554,7 @@ void PipelineManager::append_log(const std::shared_ptr<Job>& job, const std::str
     static const std::regex local_repair_progress(R"(Local repair ([0-9]+)/([0-9]+) frames)");
     const auto* pattern = info.stage == "local_scan" ? &local_scan_progress :
                           info.stage == "local_repair" ? &local_repair_progress :
-                          (info.stage == "propagate" || info.stage == "adaptive") ? &propagation_progress :
+                          (info.stage == "propagate" || info.stage == "adaptive" || info.stage == "segmentation") ? &propagation_progress :
                           info.stage == "scene" ? &scene_progress :
                           info.stage == "batch" ? &batch_progress :
                           info.stage == "consistency" ? &consistency_progress :

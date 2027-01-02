@@ -444,6 +444,20 @@ install_raft_if_missing() {
     echo "[✔] RAFT-Small is ready."
 }
 
+install_segmentation_if_missing() {
+    local motion="$DEP_DIR/motion"
+    local venv="$motion/venv/bin/python"
+    # No extra pip packages are required: the RAFT venv already includes
+    # the pinned torchvision segmentation model implementation.
+    if "$venv" "$SCRIPT_DIR/tools/segmentation_worker.py" --device cpu --cache "$motion/torch_cache" --check; then
+        echo "[✔] LR-ASPP segmentation checkpoint is already installed."
+    else
+        echo "[Installing] LR-ASPP CPU segmentation checkpoint (only if missing or invalid)"
+        "$venv" "$SCRIPT_DIR/tools/segmentation_worker.py" --device cpu --cache "$motion/torch_cache" --install
+        echo "[✔] LR-ASPP segmentation is ready."
+    fi
+}
+
 install_dependency_packages
 install_yt_dlp_if_missing
 install_js_runtime_if_missing
@@ -453,6 +467,7 @@ install_cpp_httplib_if_missing
 install_nlohmann_json_if_missing
 install_ebsynth_if_missing
 install_raft_if_missing
+install_segmentation_if_missing
 
 echo
 echo "All image generation, video processing, motion and web server dependencies are ready."

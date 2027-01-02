@@ -12,6 +12,7 @@ const props = defineProps({
     jobs: { type: Array, default: () => [] },
     detail: Object,
     adaptive: Boolean,
+    segmentation: Boolean,
 })
 const emit = defineEmits(['submit', 'select', 'cancel', 'inspect'])
 const input = ref('')
@@ -24,12 +25,15 @@ const coverage = ref(93)
 const flux = ref(props.adaptive ? 8 : 0)
 const prompt = ref('')
 const mode = ref(props.adaptive ? 'raft' : 'raft_ebsynth')
-const stage = props.adaptive ? 'adaptive' : 'propagate'
+const stage = props.segmentation ? 'segmentation' : props.adaptive ? 'adaptive' : 'propagate'
 const minGap = ref(3)
 const maxGap = ref(8)
 const localRisk = ref(12)
 const motionThreshold = ref(6)
 const preserveBackground = ref(true)
+const foregroundThreshold = ref(35)
+const foregroundGuard = ref(8)
+const reuseRefresh = ref(true)
 const compareProject = ref('')
 const comparison = ref(null)
 const comparisonError = ref('')
@@ -48,7 +52,7 @@ let controller
 
 function suggestedName()
 {
-    const base = (input.value || 'video').slice(0, 145) + (props.adaptive ? '_adaptive' : mode.value === 'farneback' ? '_propagated' : '_' + mode.value)
+    const base = (input.value || 'video').slice(0, 145) + (props.segmentation ? '_segmented' : props.adaptive ? '_adaptive' : mode.value === 'farneback' ? '_propagated' : '_' + mode.value)
     let name = base
     let n = 2
     while (props.workspace.output_projects.includes(name))
@@ -66,14 +70,15 @@ watch(() => props.workspace.input_projects, list =>
 watch(input, value =>
 {
     const list = props.workspace.output_projects
-    baseline.value = !props.adaptive && list.includes(value) ? value : ''
-    flux.value = props.adaptive ? 8 : baseline.value ? 0 : 1
+    baseline.value = (!props.adaptive || props.segmentation) && list.includes(value) ? value : ''
+    flux.value = props.segmentation ? (baseline.value ? 0 : 8) : props.adaptive ? 8 : baseline.value ? 0 : 1
     output.value = suggestedName()
 }, { immediate: true })
 
 watch(baseline, value =>
 {
-    if (!props.adaptive) flux.value = value ? 0 : 1
+    if (props.segmentation) flux.value = value ? 0 : 8
+    else if (!props.adaptive) flux.value = value ? 0 : 1
 })
 watch(mode, value =>
 {
@@ -90,8 +95,9 @@ const validInteger = (v, a, b) => Number.isInteger(v) && v >= a && v <= b
 const canRun = computed(() => props.connected && !props.submitting && !busy.value &&
     input.value && validName.value && !exists.value && output.value !== baseline.value &&
     validInteger(frames.value, 0, 50000) && validInteger(edge.value, 128, 2048) && edge.value % 32 === 0 &&
-    validInteger(analysis.value, 160, mode.value === 'farneback' ? 1280 : 768) && validInteger(flux.value, 0, 50) &&
+    validInteger(analysis.value, 160, mode.value === 'farneback' && !props.segmentation ? 1280 : 768) && validInteger(flux.value, 0, 50) &&
     Number.isFinite(coverage.value) && coverage.value >= 0 && coverage.value <= 100 &&
+    (!props.segmentation || (validInteger(foregroundThreshold.value, 10, 90) && validInteger(foregroundGuard.value, 2, 32))) &&
     (!props.adaptive || (validInteger(minGap.value, 1, 240) &&
         validInteger(maxGap.value, minGap.value, 240) && validInteger(localRisk.value, 1, 100) &&
         Number.isFinite(motionThreshold.value) && motionThreshold.value >= 0.5 && motionThreshold.value <= 100 &&
@@ -101,7 +107,7 @@ const before = computed(() => compareProject.value || report.value?.input_projec
 const beforeKind = computed(() => compareProject.value ? 'output' : 'input')
 const modeName = value => ({ farneback: 'Farneback', raft: 'RAFT-Small', raft_ebsynth: 'RAFT + EbSynth' }[value || 'farneback'] || value)
 const percent = v => Number.isFinite(v) ? (v * 100).toFixed(1) + '%' : '—'
-const method = v => ({ reused_keyframe: 'Reused anchor', new_keyframe: 'FLUX anchor', propagated: 'Motion warp', ebsynth_repair: 'EbSynth repair', adaptive_keyframe: 'Adaptive FLUX anchor' }[v] || v)
+const method = v => ({ reused_keyframe: 'Reused anchor', new_keyframe: 'FLUX anchor', propagated: 'Motion warp', ebsynth_repair: 'EbSynth repair', adaptive_keyframe: 'Adaptive FLUX anchor', segmented_reused_anchor: 'Reused refresh' }[v] || v)
 const triggerName = value => ({ scene_start: 'Scene start', local_warp_risk: 'Local warp risk', local_displacement: 'Local motion', low_anchor_coverage: 'Low coverage', max_anchor_gap: 'Max gap' }[value] || '—')
 const selected = computed(() => report.value?.rows.find(row => row.name === frame.value) || report.value?.rows[0])
 const log = computed(() => props.detail?.id === latestJob.value?.id ? props.detail?.log : '')
@@ -114,7 +120,7 @@ async function load()
     controller = new AbortController()
     try
     {
-        const data = await (props.adaptive ? api.adaptive : api.propagation)(output.value, page.value * 25, 25, controller.signal)
+        const data = await (props.segmentation ? api.segmentation : props.adaptive ? api.adaptive : api.propagation)(output.value, page.value * 25, 25, controller.signal)
         if (disposed || current !== token) return
         report.value = data
         error.value = ''
@@ -147,6 +153,12 @@ watch(() => latestJob.value?.state, load)
 watch(() => report.value?.output_project, value =>
 {
     if (!value) return
+    if (props.segmentation)
+    {
+        const candidates = props.workspace.output_projects.filter(n => n !== value && n.startsWith(report.value.input_project + '_adaptive'))
+        compareProject.value = candidates.sort((a,b) => a.localeCompare(b, undefined, { numeric: true })).at(-1) || report.value.baseline_project || ''
+        return
+    }
     const old = report.value.input_project + (props.adaptive && props.workspace.output_projects.includes(report.value.input_project + '_raft_ebsynth') ? '_raft_ebsynth' : '_propagated')
     compareProject.value = props.workspace.output_projects.includes(old) && old !== value
         ? old : (report.value.baseline_project || '')
@@ -219,6 +231,11 @@ function run()
             local_risk_threshold: localRisk.value / 100, motion_threshold_px: motionThreshold.value,
             preserve_background: preserveBackground.value,
         } : {}),
+        ...(props.segmentation ? {
+            foreground_threshold: foregroundThreshold.value / 100,
+            foreground_guard: foregroundGuard.value,
+            reuse_refresh: reuseRefresh.value,
+        } : {}),
     })
 }
 function openPlayback()
@@ -245,12 +262,12 @@ onUnmounted(() =>
         <div class="prop-grid">
             <section class="panel">
                 <div class="panel-heading">
-                    <div><h2>{{ adaptive ? 'Adaptive anchor generation' : 'Scene-anchored generation' }}</h2><p>{{ adaptive ? 'Refresh FLUX anchors when local motion or warp risk becomes large.' : 'One FLUX anchor per scene. Source motion drives the remaining frames.' }}</p></div>
+                    <div><h2>{{ segmentation ? 'Layered generation' : adaptive ? 'Adaptive anchor generation' : 'Scene-anchored generation' }}</h2><p>{{ segmentation ? 'CPU semantic masks separate moving objects from reliable background.' : adaptive ? 'Refresh FLUX anchors when local motion or warp risk becomes large.' : 'One FLUX anchor per scene. Source motion drives the remaining frames.' }}</p></div>
                 </div>
                 <form class="prop-body" @submit.prevent="run">
                     <div class="prop-fields">
                         <label>Original project<select v-model="input" :disabled="busy"><option v-for="name in workspace.input_projects" :key="name">{{ name }}</option></select></label>
-                        <label>{{ adaptive ? 'Initial scene anchors' : 'Reuse FLUX keyframes' }}<select v-model="baseline" :disabled="busy"><option value="">Generate new anchors</option><option v-for="name in workspace.output_projects" :key="name">{{ name }}</option></select></label>
+                        <label>{{ segmentation ? 'FLUX donor project' : adaptive ? 'Initial scene anchors' : 'Reuse FLUX keyframes' }}<select v-model="baseline" :disabled="busy"><option value="">Generate new anchors</option><option v-for="name in workspace.output_projects" :key="name">{{ name }}</option></select></label>
                         <label class="wide">Motion engine
                             <select v-model="mode" :disabled="busy">
                                 <option value="farneback">Farneback — classical optical flow</option>
@@ -261,7 +278,7 @@ onUnmounted(() =>
                         <label class="wide">New output project<input v-model.trim="output" :disabled="busy" required /></label>
                         <label>Max frames (0 = all)<input v-model.number="frames" type="number" min="0" max="50000" :disabled="busy" /></label>
                         <label>New anchor long edge<input v-model.number="edge" type="number" min="128" max="2048" step="32" :disabled="busy" /></label>
-                        <label>Motion analysis edge<input v-model.number="analysis" type="number" min="160" :max="mode === 'farneback' ? 1280 : 768" :disabled="busy" /></label>
+                        <label>Motion analysis edge<input v-model.number="analysis" type="number" min="160" :max="mode === 'farneback' && !segmentation ? 1280 : 768" :disabled="busy" /></label>
                         <label>Reliable coverage threshold (%)<input v-model.number="coverage" type="number" min="0" max="100" :disabled="busy" /></label>
                         <label>Max new FLUX calls<input v-model.number="flux" type="number" min="0" max="50" :disabled="busy" /></label>
                         <template v-if="adaptive">
@@ -271,13 +288,19 @@ onUnmounted(() =>
                             <label>Local motion threshold (px / 640)<input v-model.number="motionThreshold" type="number" min="0.5" max="100" step="0.5" :disabled="busy" /></label>
                             <label class="wide preserve-option"><input v-model="preserveBackground" type="checkbox" :disabled="busy" /> Preserve stable background when refreshing anchors</label>
                         </template>
+                        <template v-if="segmentation">
+                            <label>Foreground confidence (%)<input v-model.number="foregroundThreshold" type="number" min="10" max="90" :disabled="busy" /></label>
+                            <label>Silhouette guard (px / 640)<input v-model.number="foregroundGuard" type="number" min="2" max="32" :disabled="busy" /></label>
+                            <label class="wide preserve-option"><input v-model="reuseRefresh" type="checkbox" :disabled="busy" /> Use matching donor frames for adaptive refreshes before calling FLUX</label>
+                        </template>
                         <label class="wide">Prompt for new anchors (optional)<textarea v-model="prompt" rows="2" :disabled="busy" placeholder="Default illustration prompt"></textarea></label>
                     </div>
-                    <p v-if="adaptive" class="muted small">Requires scenes.csv. The FLUX limit includes new scene starts; remaining calls are used for adaptive refreshes. A local-risk threshold is a heuristic, not accuracy. Exact duplicates normally reuse their output unless a refresh is already pending.</p>
+                    <p v-if="segmentation" class="muted small">Requires scenes.csv and the CPU segmentation weights installed by install_library.sh. Use a matching FLUX donor to test with zero new FLUX calls. Masks are conservative estimates; missing donor frames or budget can leave regions requiring review.</p>
+                    <p v-else-if="adaptive" class="muted small">Requires scenes.csv. The FLUX limit includes new scene starts; remaining calls are used for adaptive refreshes. A local-risk threshold is a heuristic, not accuracy. Exact duplicates normally reuse their output unless a refresh is already pending.</p>
                     <p v-else class="muted small">Requires scenes.csv. Reuse reads only the first frame of each scene and preserves its resolution. Missing anchors require FLUX budget. RAFT runs separately from FLUX. EbSynth reconstructs only risky moving regions; synthesized pixels remain flagged for review.</p>
                     <div class="prop-actions">
                         <button type="button" class="secondary" :disabled="busy" @click="output = suggestedName()">New output name</button>
-                        <button class="primary" :disabled="!canRun">{{ adaptive ? 'Run adaptive keyframes' : 'Run propagation' }}</button>
+                        <button class="primary" :disabled="!canRun">{{ segmentation ? 'Run layered generation' : adaptive ? 'Run adaptive keyframes' : 'Run propagation' }}</button>
                     </div>
                     <p v-if="exists" class="small muted">This output exists. Select another name to run again, or inspect its report below.</p>
                     <label class="small">Load an existing output report
@@ -289,7 +312,7 @@ onUnmounted(() =>
                 </form>
             </section>
             <section class="panel">
-                <div class="panel-heading"><div><h2>Worker progress</h2><p>{{ adaptive ? 'Adaptive generation → consistency check' : 'Propagation → consistency check' }}</p></div><span v-if="latestJob" class="muted small">{{ latestJob.state }}</span></div>
+                <div class="panel-heading"><div><h2>Worker progress</h2><p>{{ segmentation ? 'Segmentation → layered motion → consistency check' : adaptive ? 'Adaptive generation → consistency check' : 'Propagation → consistency check' }}</p></div><span v-if="latestJob" class="muted small">{{ latestJob.state }}</span></div>
                 <div class="prop-body">
                     <div class="progress-heading"><strong>{{ report?.phase || latestJob?.state || 'Ready' }}</strong><span>{{ report?.processed_frames ?? latestJob?.progress_current ?? 0 }}/{{ report?.total_frames ?? latestJob?.progress_total ?? 0 }} frames</span></div>
                     <div class="progress-track"><div :style="{ width: (percentage ?? (report?.complete ? 100 : 0)) + '%' }"></div></div>
@@ -321,6 +344,11 @@ onUnmounted(() =>
                     <div class="stat"><span>Generation time</span><strong>{{ Number.isFinite(report.generation_seconds) ? report.generation_seconds.toFixed(1) + ' s' : '—' }}</strong></div>
                     <div v-if="adaptive" class="stat"><span>Budget-limited frames</span><strong>{{ report.budget_limited_frames ?? 0 }}</strong></div>
                     <div v-else class="stat"><span>EbSynth time</span><strong>{{ Number.isFinite(report.ebsynth_seconds) ? report.ebsynth_seconds.toFixed(1) + ' s' : '—' }}</strong></div>
+                    <template v-if="segmentation">
+                        <div class="stat"><span>CPU mask calls</span><strong>{{ report.segmentation_calls ?? 0 }}</strong></div>
+                        <div class="stat"><span>Reused refreshes</span><strong>{{ report.reused_refreshes ?? 0 }}</strong></div>
+                        <div class="stat"><span>Mask inference time</span><strong>{{ Number.isFinite(report.segmentation_seconds) ? report.segmentation_seconds.toFixed(1) + ' s' : '—' }}</strong></div>
+                    </template>
                 </div>
                 <p v-if="adaptive" class="small">FLUX budget: {{ report.flux_calls }} / {{ report.max_flux_calls }} · Reserved scene calls: {{ report.reserved_scene_calls ?? 0 }} · Deferred by min gap: {{ report.deferred_frames ?? 0 }}</p>
                 <p v-if="adaptive && report.anchor_frames?.length" class="small muted">Anchor frames: {{ report.anchor_frames.slice(0, 40).join(', ') }}{{ report.anchor_frames.length > 40 ? '…' : '' }}</p>
@@ -346,14 +374,14 @@ onUnmounted(() =>
                 <div v-if="playback">
                     <FrameSequencePlayer :input-project="before" :output-project="report.output_project"
                         :input-kind="beforeKind" :first-label="beforeKind === 'output' ? compareProject : 'Original'"
-                        :second-label="adaptive ? 'Adaptive keyframes' : modeName(report.motion_mode)" :initial-frame="frame" :revision="revision" />
+                        :second-label="segmentation ? 'Layered generation' : adaptive ? 'Adaptive keyframes' : modeName(report.motion_mode)" :initial-frame="frame" :revision="revision" />
                 </div>
                 <div class="analysis-table-wrap">
                     <table class="scene-table analysis-table">
-                        <thead><tr><th>Frame</th><th>Anchor</th><th>Method</th><th>Coverage</th><th>Background lock</th><template v-if="adaptive"><th>Trigger</th><th>Gap</th><th>Local risk</th><th>Local motion</th><th>Retained background</th></template><template v-else><th>History</th><th>EbSynth area</th></template><th>Status</th></tr></thead>
+                        <thead><tr><th>Frame</th><th>Anchor</th><th>Method</th><th>Coverage</th><th>Background lock</th><template v-if="adaptive"><th>Trigger</th><th>Gap</th><th>Local risk</th><th>Local motion</th><th>Retained background</th></template><template v-else><th>History</th><th>EbSynth area</th></template><template v-if="segmentation"><th>Foreground</th><th>Protected</th><th>Layer conflict</th></template><th>Status</th></tr></thead>
                         <tbody><tr v-for="row in report.rows" :key="row.name" :class="{ 'analysis-selected': selected?.name === row.name }" @click="frame = row.name">
                             <td>{{ row.frame }}</td><td>{{ row.anchor_frame }}</td><td>{{ method(row.method) }}</td><td>{{ percent(row.coverage) }}</td>
-                            <td>{{ percent(row.background_lock) }}</td><template v-if="adaptive"><td>{{ triggerName(row.trigger) }}{{ row.budget_limited ? ' · budget' : row.anchor_deferred ? ' · deferred' : '' }}</td><td>{{ row.age_before }}</td><td>{{ percent(row.local_risk) }}</td><td>{{ percent(row.local_motion) }}</td><td>{{ percent(row.retained_background) }}</td></template><template v-else><td>{{ percent(row.history_coverage) }}</td><td>{{ row.ebsynth_applied ? percent(row.synthesis_fraction) : '—' }}</td></template><td :class="row.status === 'review' ? 'prop-review' : 'prop-pass'">{{ row.status }}</td>
+                            <td>{{ percent(row.background_lock) }}</td><template v-if="adaptive"><td>{{ triggerName(row.trigger) }}{{ row.budget_limited ? ' · budget' : row.anchor_deferred ? ' · deferred' : '' }}</td><td>{{ row.age_before }}</td><td>{{ percent(row.local_risk) }}</td><td>{{ percent(row.local_motion) }}</td><td>{{ percent(row.retained_background) }}</td></template><template v-else><td>{{ percent(row.history_coverage) }}</td><td>{{ row.ebsynth_applied ? percent(row.synthesis_fraction) : '—' }}</td></template><template v-if="segmentation"><td>{{ percent(row.foreground_fraction) }}</td><td>{{ percent(row.protected_fraction) }}</td><td>{{ percent(row.layer_conflict) }}</td></template><td :class="row.status === 'review' ? 'prop-review' : 'prop-pass'">{{ row.status }}</td>
                         </tr></tbody>
                     </table>
                 </div>
@@ -361,6 +389,7 @@ onUnmounted(() =>
                 <div v-if="selected" class="prop-preview">
                     <figure><figcaption>Source · {{ selected.name }}</figcaption><img :src="api.frame('input', report.input_project, selected.name)" alt="Original frame" /></figure>
                     <figure><figcaption>Propagated · {{ selected.status }}</figcaption><img :src="api.frame('output', report.output_project, selected.name)" alt="Propagated frame" /></figure>
+                    <figure v-if="segmentation && selected.mask_preview" class="mask-preview"><figcaption>Semantic mask · green = foreground · amber = protection margin · blue = reliable background candidate</figcaption><img :src="api.segmentationMask(report.output_project, selected.name)" alt="Foreground and background mask" /></figure>
                 </div>
             </div>
         </section>
@@ -380,6 +409,7 @@ onUnmounted(() =>
 .prop-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
 .prop-log { white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 350px; font-size: 12px; background: #11161d; padding: 12px; border-radius: 6px; }
 .prop-preview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.mask-preview { grid-column: 1 / -1; max-width: 800px; }
 .prop-preview figure { margin: 0; }
 .prop-preview img { width: 100%; height: auto; border-radius: 6px; display: block; }
 .prop-preview figcaption { font-size: 12px; color: var(--muted); margin-bottom: 8px; }

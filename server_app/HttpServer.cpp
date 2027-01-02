@@ -5,6 +5,7 @@
 #include "FrameCorrectionEngine.hpp"
 #include "AdaptiveImageGenerator.hpp"
 #include "AdaptiveKeyframeEngine.hpp"
+#include "ForegroundBackgroundEngine.hpp"
 #include "LocalRegionCorrectionEngine.hpp"
 
 #include <httplib.h>
@@ -180,6 +181,9 @@ JobRequest parse_job(const std::string& text)
     job.local_risk_threshold = body.value("local_risk_threshold", 0.12);
     job.motion_threshold_px = body.value("motion_threshold_px", 6.0);
     job.preserve_background = body.value("preserve_background", true);
+    job.foreground_threshold = body.value("foreground_threshold", 0.35);
+    job.foreground_guard = static_cast<int>(read_number(body, "foreground_guard", 8, 32));
+    job.reuse_refresh = body.value("reuse_refresh", true);
     job.save_diagnostics = body.value("save_diagnostics", true);
     job.baseline = body.value("baseline", std::string{});
     job.selected_frame = body.value("selected_frame", std::string{"all"});
@@ -606,11 +610,26 @@ int HttpServer::run(int port, const fs::path& executable,
             res.set_content(read_file(path, 32 * 1024 * 1024), "image/png");
         });
 
-    server.Get(R"(/api/(propagation|adaptive)/([A-Za-z0-9_.-]+))",
+    server.Get(R"(/api/segmentation/([A-Za-z0-9_.-]+)/mask/(frame_[0-9]{8}\.png))",
+        [&](const httplib::Request& req, httplib::Response& res)
+        {
+            const auto output = pipeline.workspace_path("output_image", req.matches[1].str());
+            const auto path = ForegroundBackgroundEngine::mask_path(output, req.matches[2].str());
+            if (!fs::is_regular_file(path))
+            {
+                send_error(res, 404, "Segmentation mask not found.");
+                return;
+            }
+            res.set_header("Cache-Control", "no-store");
+            res.set_content(read_file(path, 32 * 1024 * 1024), "image/png");
+        });
+
+    server.Get(R"(/api/(propagation|adaptive|segmentation)/([A-Za-z0-9_.-]+))",
         [&](const httplib::Request& req, httplib::Response& res)
         {
             const auto output = pipeline.workspace_path("output_image", req.matches[2].str());
-            const auto path = req.matches[1].str() == "adaptive" ?
+            const auto path = req.matches[1].str() == "segmentation" ?
+                ForegroundBackgroundEngine::report_path(output) : req.matches[1].str() == "adaptive" ?
                 AdaptiveKeyframeEngine::report_path(output) : AdaptiveImageGenerator::report_path(output);
 
             if (!fs::is_regular_file(path) || fs::is_symlink(fs::symlink_status(path)))

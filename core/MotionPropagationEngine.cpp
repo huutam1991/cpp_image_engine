@@ -16,6 +16,7 @@ struct Candidate
     cv::Mat locked;
     cv::Mat risky;
     cv::Mat active;
+    cv::Mat conflict;
     cv::Vec2f camera{0, 0};
     bool supported = false;
 };
@@ -82,14 +83,58 @@ bool in_bounds(int x, int y, const cv::Vec2f& v, cv::Size size)
            y + v[1] >= 0 && y + v[1] <= size.height - 1;
 }
 
+bool mask_at(const cv::Mat& mask, int x, int y, const cv::Vec2f& flow)
+{
+    return !mask.empty() && in_bounds(x, y, flow, mask.size()) &&
+        mask.at<unsigned char>(cvRound(y + flow[1]), cvRound(x + flow[0])) != 0;
+}
+
+bool background_match(const MotionLayerFrame* from, const MotionLayerFrame* to,
+    int x, int y, const cv::Vec2f& flow)
+{
+    if (!from || !to)
+    {
+        return true;
+    }
+    return in_bounds(x, y, flow, to->guard.size()) &&
+        !to->guard.at<unsigned char>(y, x) && !mask_at(from->guard, x, y, flow);
+}
+
+bool layer_match(const MotionLayerFrame* from, const MotionLayerFrame* to,
+    int x, int y, const cv::Vec2f& flow)
+{
+    if (!from || !to)
+    {
+        return true;
+    }
+    if (!in_bounds(x, y, flow, to->foreground.size()))
+    {
+        return false;
+    }
+    const bool current_foreground = to->foreground.at<unsigned char>(y, x) != 0;
+    if (current_foreground != mask_at(from->foreground, x, y, flow))
+    {
+        return false; // Occlusion/disocclusion. Do not trust pixels from a different layer.
+    }
+    // A cartoon contour can extend outside the actual person's silhouette.
+    // Avoid treating those sampled pixels as a clean revealed background.
+    return current_foreground || to->guard.at<unsigned char>(y, x) ||
+        !mask_at(from->cartoon, x, y, flow);
+}
+
 Candidate candidate(const cv::Mat& source, const cv::Mat& current,
-                    const MotionPropagationEngine::FlowAnalyzer& analyzer, bool collect_risk = false)
+                    const MotionPropagationEngine::FlowAnalyzer& analyzer, bool collect_risk = false,
+                    const MotionLayerFrame* from = nullptr, const MotionLayerFrame* to = nullptr)
 {
     Candidate result;
     const auto motion = analyzer ? analyzer(source, current) : OpticalFlowEngine::analyze(source, current);
     result.flow = motion.backward.clone();
     result.reliable = cv::Mat::zeros(current.size(), CV_8UC1);
     result.locked = cv::Mat::zeros(current.size(), CV_8UC1);
+    if (from && to)
+    {
+        result.conflict = cv::Mat::zeros(current.size(), CV_8UC1);
+    }
     if (collect_risk)
     {
         result.risky = cv::Mat::zeros(current.size(), CV_8UC1);
@@ -103,7 +148,8 @@ Candidate candidate(const cv::Mat& source, const cv::Mat& current,
         for (int x = 0; x < current.cols; x += 4)
         {
             if (motion.valid_mask.at<unsigned char>(y, x) &&
-                motion.texture_mask.at<unsigned char>(y, x))
+                motion.texture_mask.at<unsigned char>(y, x) &&
+                background_match(from, to, x, y, result.flow.at<cv::Vec2f>(y, x)))
             {
                 const auto v = result.flow.at<cv::Vec2f>(y, x);
                 xs.push_back(v[0]);
@@ -121,7 +167,8 @@ Candidate candidate(const cv::Mat& source, const cv::Mat& current,
             for (int x = 0; x < current.cols; x += 4)
             {
                 if (motion.valid_mask.at<unsigned char>(y, x) &&
-                    motion.texture_mask.at<unsigned char>(y, x))
+                    motion.texture_mask.at<unsigned char>(y, x) &&
+                    background_match(from, to, x, y, result.flow.at<cv::Vec2f>(y, x)))
                 {
                     ++samples;
                     const auto d = result.flow.at<cv::Vec2f>(y, x) - result.camera;
@@ -155,13 +202,18 @@ Candidate candidate(const cv::Mat& source, const cv::Mat& current,
             auto& v = result.flow.at<cv::Vec2f>(y, x);
             auto& valid = result.reliable.at<unsigned char>(y, x);
             const auto d = v - result.camera;
-            const bool dense_valid = motion.valid_mask.at<unsigned char>(y, x) != 0;
+            const bool layer_ok = layer_match(from, to, x, y, v);
+            const bool dense_valid = motion.valid_mask.at<unsigned char>(y, x) != 0 && layer_ok;
+            if (!layer_ok && !result.conflict.empty())
+            {
+                result.conflict.at<unsigned char>(y, x) = 255;
+            }
             if (collect_risk)
             {
                 const auto original_change = result.supported ?
                     error(camera_error.at<cv::Vec3b>(y, x)) :
                     error(dense_error.at<cv::Vec3b>(y, x));
-                const bool active = original_change > 0.025f || std::hypot(d[0], d[1]) > 0.8f;
+                const bool active = !layer_ok || original_change > 0.025f || std::hypot(d[0], d[1]) > 0.8f;
                 if (active)
                 {
                     result.active.at<unsigned char>(y, x) = 255;
@@ -174,6 +226,7 @@ Candidate candidate(const cv::Mat& source, const cv::Mat& current,
 
             // Lock background only when source color and local motion agree.
             if (result.supported && in_bounds(x, y, result.camera, current.size()) &&
+                background_match(from, to, x, y, result.camera) &&
                 error(camera_error.at<cv::Vec3b>(y, x)) <= 0.025f &&
                 (std::hypot(d[0], d[1]) <= 0.7f ||
                  !motion.texture_mask.at<unsigned char>(y, x)))
@@ -181,6 +234,10 @@ Candidate candidate(const cv::Mat& source, const cv::Mat& current,
                 v = result.camera;
                 valid = 255;
                 result.locked.at<unsigned char>(y, x) = 255;
+                if (!result.conflict.empty())
+                {
+                    result.conflict.at<unsigned char>(y, x) = 0;
+                }
             }
             else if (dense_valid && error(dense_error.at<cv::Vec3b>(y, x)) <= 0.08f)
             {
@@ -196,6 +253,34 @@ Candidate candidate(const cv::Mat& source, const cv::Mat& current,
     return result;
 }
 
+cv::Mat render_candidate(const cv::Mat& image, const Candidate& candidate, bool layered)
+{
+    auto result = render(image, candidate.flow);
+    if (layered && candidate.supported && cv::countNonZero(candidate.locked) > 0)
+    {
+        // A distinct camera-only background layer prevents interpolated
+        // dense foreground flow from stretching the locked background.
+        const cv::Mat camera(candidate.flow.size(), CV_32FC2,
+            cv::Scalar(candidate.camera[0], candidate.camera[1]));
+        const auto background = candidate.camera[0] == 0.0f && candidate.camera[1] == 0.0f ?
+            image : render(image, camera);
+        cv::Mat mask;
+        cv::resize(candidate.locked, mask, image.size(), 0, 0, cv::INTER_NEAREST);
+        background.copyTo(result, mask);
+    }
+    return result;
+}
+
+void validate_layer(const MotionLayerFrame& layer, cv::Size size)
+{
+    if (layer.foreground.type() != CV_8UC1 || layer.foreground.size() != size ||
+        layer.guard.type() != CV_8UC1 || layer.guard.size() != size ||
+        (!layer.cartoon.empty() && (layer.cartoon.type() != CV_8UC1 || layer.cartoon.size() != size)))
+    {
+        throw std::invalid_argument("Inconsistent semantic layer dimensions.");
+    }
+}
+
 double fraction(const cv::Mat& mask)
 {
     return static_cast<double>(cv::countNonZero(mask)) / mask.total();
@@ -206,7 +291,7 @@ PropagationResult MotionPropagationEngine::propagate(
     const cv::Mat& anchor_source, const cv::Mat& anchor_cartoon,
     const cv::Mat& current_source, const cv::Mat& previous_source,
     const cv::Mat& previous_cartoon, const cv::Mat& previous_confidence,
-    const FlowAnalyzer& analyzer, bool collect_repair_mask)
+    const FlowAnalyzer& analyzer, bool collect_repair_mask, const MotionLayerInput* layers)
 {
     if (anchor_source.empty() || anchor_cartoon.empty() ||
         anchor_source.size() != current_source.size() ||
@@ -217,6 +302,12 @@ PropagationResult MotionPropagationEngine::propagate(
         throw std::invalid_argument("Inconsistent propagation dimensions.");
     }
 
+    if (layers)
+    {
+        validate_layer(layers->anchor, current_source.size());
+        validate_layer(layers->previous, current_source.size());
+        validate_layer(layers->current, current_source.size());
+    }
     PropagationResult result;
     // Exact duplicates must produce identical outputs, not resampling noise.
     if (cv::norm(anchor_source, current_source, cv::NORM_INF) == 0.0)
@@ -225,6 +316,11 @@ PropagationResult MotionPropagationEngine::propagate(
         result.confidence = cv::Mat(current_source.size(), CV_8UC1, cv::Scalar(255));
         result.coverage = result.anchor_coverage = result.background_lock = 1.0;
         result.camera_supported = true;
+        if (layers)
+        {
+            cv::bitwise_not(layers->anchor.guard, result.background_mask);
+            result.background_lock = fraction(result.background_mask);
+        }
         return result;
     }
 
@@ -236,8 +332,13 @@ PropagationResult MotionPropagationEngine::propagate(
         return result;
     }
 
-    const auto anchor = candidate(anchor_source, current_source, analyzer, collect_repair_mask);
-    result.image = render(anchor_cartoon, anchor.flow);
+    const auto anchor = candidate(anchor_source, current_source, analyzer, collect_repair_mask,
+        layers ? &layers->anchor : nullptr, layers ? &layers->current : nullptr);
+    result.image = render_candidate(anchor_cartoon, anchor, layers != nullptr);
+    if (!anchor.conflict.empty())
+    {
+        result.layer_conflict = fraction(anchor.conflict);
+    }
     result.confidence = anchor.reliable.clone();
     result.anchor_coverage = fraction(anchor.reliable);
     result.background_lock = fraction(anchor.locked);
@@ -249,7 +350,8 @@ PropagationResult MotionPropagationEngine::propagate(
     if (result.anchor_coverage < 0.999 &&
         cv::norm(anchor_source, previous_source, cv::NORM_INF) != 0.0)
     {
-        const auto history = candidate(previous_source, current_source, analyzer);
+        const auto history = candidate(previous_source, current_source, analyzer, false,
+            layers ? &layers->previous : nullptr, layers ? &layers->current : nullptr);
         cv::Mat history_mask, holes;
         cv::remap(previous_confidence, history_mask, map_from_flow(history.flow),
                   cv::Mat(), cv::INTER_NEAREST, cv::BORDER_CONSTANT, cv::Scalar(0));
@@ -261,7 +363,7 @@ PropagationResult MotionPropagationEngine::propagate(
         {
             cv::Mat full_mask;
             cv::resize(history_mask, full_mask, result.image.size(), 0, 0, cv::INTER_NEAREST);
-            render(previous_cartoon, history.flow).copyTo(result.image, full_mask);
+            render_candidate(previous_cartoon, history, layers != nullptr).copyTo(result.image, full_mask);
             cv::bitwise_or(result.confidence, history_mask, result.confidence);
         }
     }

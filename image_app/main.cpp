@@ -4,6 +4,7 @@
 #include "BatchImageGenerator.hpp"
 #include "AdaptiveImageGenerator.hpp"
 #include "AdaptiveKeyframeEngine.hpp"
+#include "ForegroundBackgroundEngine.hpp"
 #include "HttpServer.hpp"
 #include "TemporalConsistencyEngine.hpp"
 #include "FrameCorrectionEngine.hpp"
@@ -162,12 +163,14 @@ int main(int argc, char** argv) try
             argc > 11 ? argv[11] : "farneback");
     }
 
-    if (argc >= 2 && std::string(argv[1]) == "adaptive")
+    if (argc >= 2 && (std::string(argv[1]) == "adaptive" || std::string(argv[1]) == "segmentation"))
     {
-        if (argc < 5 || argc > 17)
+        const bool layered = std::string(argv[1]) == "segmentation";
+        if (argc < 5 || argc > (layered ? 20 : 17))
         {
             std::cerr << "Usage: " << argv[0]
-                      << " adaptive INPUT KEYFRAME_DIR_OR_DASH OUTPUT [MAX_FRAMES] [LONG_EDGE] [ANALYSIS_EDGE] [MIN_COVERAGE] [MAX_FLUX_CALLS] [PROMPT] [farneback|raft] [MIN_GAP] [MAX_GAP] [LOCAL_RISK] [MOTION_PX] [PRESERVE_BACKGROUND_0_OR_1]\n";
+                      << " " << argv[1] << " INPUT KEYFRAME_DIR_OR_DASH OUTPUT [MAX_FRAMES] [LONG_EDGE] [ANALYSIS_EDGE] [MIN_COVERAGE] [MAX_FLUX_CALLS] [PROMPT] [farneback|raft] [MIN_GAP] [MAX_GAP] [LOCAL_RISK] [MOTION_PX] [PRESERVE_BACKGROUND_0_OR_1]"
+                      << (layered ? " [FOREGROUND_THRESHOLD] [GUARD_PX] [REUSE_REFRESH_0_OR_1]" : "") << "\n";
             return 1;
         }
 
@@ -182,6 +185,26 @@ int main(int argc, char** argv) try
             throw std::invalid_argument("Preserve background must be 0 or 1.");
         }
         settings.preserve_background = preserve == "1";
+        if (layered)
+        {
+            SegmentationSettings segmentation;
+            segmentation.threshold = argc > 17 ? std::stod(argv[17]) : 0.35;
+            segmentation.guard_px = argc > 18 ? std::stoi(argv[18]) : 8;
+            const std::string reuse = argc > 19 ? argv[19] : "1";
+            if (reuse != "0" && reuse != "1")
+            {
+                throw std::invalid_argument("Reuse refresh must be 0 or 1.");
+            }
+            segmentation.reuse_refresh = reuse == "1";
+            return ForegroundBackgroundEngine::run(argv[2], argv[3], argv[4],
+                argc > 5 ? parse_count(argv[5]) : 24,
+                argc > 6 ? std::stoi(argv[6]) : 1024,
+                argc > 7 ? std::stoi(argv[7]) : 640,
+                argc > 8 ? std::stod(argv[8]) : 0.93,
+                argc > 9 ? parse_count(argv[9]) : 8,
+                argc > 10 ? argv[10] : "",
+                argc > 11 ? argv[11] : "raft", settings, segmentation);
+        }
         return AdaptiveKeyframeEngine::run(argv[2], argv[3], argv[4],
             argc > 5 ? parse_count(argv[5]) : 24,
             argc > 6 ? std::stoi(argv[6]) : 1024,

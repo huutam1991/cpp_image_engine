@@ -1,5 +1,7 @@
 #pragma once
 
+#include "MotionWorkerProcess.hpp"
+
 #include <cstddef>
 #include <filesystem>
 #include <string>
@@ -32,9 +34,5 @@ public:
                    std::vector<float>& forward, std::vector<float>& backward);
 
 private:
-    void send_bytes(const void* data, std::size_t size);
-    void read_bytes(void* data, std::size_t size);
-
-    int socket_ = -1;
-    int child_ = -1;
+    MotionWorkerProcess process_;
 };

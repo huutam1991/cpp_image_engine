@@ -5,7 +5,7 @@ export const stages = [
     { key: 'batch', name: 'Generate images', module: 'BatchImageGenerator', description: 'Convert frames to illustrated images with FLUX.' },
 ]
 
-export const stageName = (key) => key === 'local_scan' ? 'Scan local regions' : key === 'local_repair' ? 'Repair local regions' : key === 'adaptive' ? 'Adaptive keyframes' : key === 'propagate' ? 'Propagate keyframes' : key === 'correction' ? 'Correct frames' : key === 'consistency' ? 'Analyze consistency' : (stages.find((s) => s.key === key)?.name ?? key)
+export const stageName = (key) => key === 'local_scan' ? 'Scan local regions' : key === 'local_repair' ? 'Repair local regions' : key === 'segmentation' ? 'Foreground / background' : key === 'adaptive' ? 'Adaptive keyframes' : key === 'propagate' ? 'Propagate keyframes' : key === 'correction' ? 'Correct frames' : key === 'consistency' ? 'Analyze consistency' : (stages.find((s) => s.key === key)?.name ?? key)
 export const activeState = (state) => ['queued', 'running', 'cancelling'].includes(state)
 
 export function progress(job)
