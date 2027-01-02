@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from '../api.js'
-import { activeState, progress } from '../workflow.js'
+import { activeState, progress, DEFAULT_SAMPLING_STEPS, MAX_SAMPLING_STEPS, validSamplingSteps } from '../workflow.js'
 import FrameSequencePlayer from './FrameSequencePlayer.vue'
 
 const props = defineProps({
@@ -23,6 +23,7 @@ const edge = ref(1024)
 const analysis = ref(640)
 const coverage = ref(93)
 const flux = ref(props.adaptive ? 8 : 0)
+const samplingSteps = ref(DEFAULT_SAMPLING_STEPS)
 const prompt = ref('')
 const mode = ref(props.adaptive ? 'raft' : 'raft_ebsynth')
 const stage = props.segmentation ? 'segmentation' : props.adaptive ? 'adaptive' : 'propagate'
@@ -95,7 +96,7 @@ const validInteger = (v, a, b) => Number.isInteger(v) && v >= a && v <= b
 const canRun = computed(() => props.connected && !props.submitting && !busy.value &&
     input.value && validName.value && !exists.value && output.value !== baseline.value &&
     validInteger(frames.value, 0, 50000) && validInteger(edge.value, 128, 2048) && edge.value % 32 === 0 &&
-    validInteger(analysis.value, 160, mode.value === 'farneback' && !props.segmentation ? 1280 : 768) && validInteger(flux.value, 0, 50) &&
+    validInteger(analysis.value, 160, mode.value === 'farneback' && !props.segmentation ? 1280 : 768) && validInteger(flux.value, 0, 50) && validSamplingSteps(samplingSteps.value) &&
     Number.isFinite(coverage.value) && coverage.value >= 0 && coverage.value <= 100 &&
     (!props.segmentation || (validInteger(foregroundThreshold.value, 10, 90) && validInteger(foregroundGuard.value, 2, 32))) &&
     (!props.adaptive || (validInteger(minGap.value, 1, 240) &&
@@ -221,11 +222,12 @@ async function compareScores()
 
 function run()
 {
+    if (!canRun.value) return
     emit('submit', {
         stage, project: input.value, baseline: baseline.value,
         output: output.value, max_frames: frames.value, long_edge: edge.value,
         analysis_edge: analysis.value, propagation_coverage: coverage.value / 100,
-        max_flux_calls: flux.value, prompt: prompt.value, motion_mode: mode.value,
+        max_flux_calls: flux.value, sampling_steps: samplingSteps.value, prompt: prompt.value, motion_mode: mode.value,
         ...(props.adaptive ? {
             min_anchor_gap: minGap.value, max_anchor_gap: maxGap.value,
             local_risk_threshold: localRisk.value / 100, motion_threshold_px: motionThreshold.value,
@@ -280,6 +282,7 @@ onUnmounted(() =>
                         <label>New anchor long edge<input v-model.number="edge" type="number" min="128" max="2048" step="32" :disabled="busy" /></label>
                         <label>Motion analysis edge<input v-model.number="analysis" type="number" min="160" :max="mode === 'farneback' && !segmentation ? 1280 : 768" :disabled="busy" /></label>
                         <label>Reliable coverage threshold (%)<input v-model.number="coverage" type="number" min="0" max="100" :disabled="busy" /></label>
+                        <label>Sampling steps (new FLUX calls)<input v-model.number="samplingSteps" required type="number" min="1" :max="MAX_SAMPLING_STEPS" step="1" :disabled="busy" /></label>
                         <label>Max new FLUX calls<input v-model.number="flux" type="number" min="0" max="50" :disabled="busy" /></label>
                         <template v-if="adaptive">
                             <label>Min anchor gap (frames)<input v-model.number="minGap" type="number" min="1" max="240" :disabled="busy" /></label>

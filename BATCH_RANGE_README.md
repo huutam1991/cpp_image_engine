@@ -47,3 +47,24 @@ g++ -std=c++23 -pthread -Icore -Iserver_app tests/test_batch_range.cpp \
 ```
 
 No new dependencies are required.
+
+## Sampling steps
+
+The dashboard's **Sampling steps** field defaults to 16, and accepts integers
+from 1 to 100. It applies to new FLUX calls from Generate images, keyframe
+propagation, adaptive keyframes, foreground/background segmentation and
+FLUX-enabled frame/local region correction. It does not change reused images.
+Lower step counts may reduce image quality. The C++ worker logs the effective
+step count, and batch configuration records it. Use a new output folder when
+comparing different steps on the same frames.
+
+For CLI generation the same setting is available through an environment
+variable (no command-line changes or rebuild needed):
+
+```bash
+SD_SAMPLING_STEPS=8 ./run_bash.sh batch_range INPUT_DIR OUTPUT_DIR 0 9 1024
+```
+
+Without the variable, CLI generation uses 16 steps. Dashboard jobs send their
+selected integer to the C++ server, which sets the variable only for that
+worker process. Older dashboard clients that omit the value retain 16 steps.

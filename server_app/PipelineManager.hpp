@@ -2,6 +2,7 @@
 
 #include "LocalRegionCorrectionEngine.hpp"
 #include "BatchFrameRange.hpp"
+#include "SamplingSettings.hpp"
 #include "CharacterGeometryPolicy.hpp"
 
 #include <condition_variable>
@@ -36,6 +37,7 @@ struct JobRequest
     std::size_t max_frames = 24;
     std::optional<BatchFrameRange> batch_range;
     int long_edge = 1024;
+    int sampling_steps = SamplingSettings::DEFAULT_STEPS;
     std::size_t max_pairs = 24;
     int analysis_edge = 640;
     double min_score = 80.0;
@@ -96,6 +98,7 @@ private:
     {
         JobSnapshot snapshot;
         std::vector<std::string> args;
+        int sampling_steps = SamplingSettings::DEFAULT_STEPS;
         bool cancel_requested = false;
     };
 

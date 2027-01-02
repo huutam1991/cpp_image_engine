@@ -2,7 +2,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { api } from '../api.js'
 import { listFrameManifest } from '../frameSequence.js'
-import { activeState } from '../workflow.js'
+import { activeState, DEFAULT_SAMPLING_STEPS, MAX_SAMPLING_STEPS, validSamplingSteps } from '../workflow.js'
 import JobMonitor from './JobMonitor.vue'
 import FrameSequencePlayer from './FrameSequencePlayer.vue'
 
@@ -20,6 +20,7 @@ const maxFrames = ref(0)
 const analysisEdge = ref(640)
 const threshold = ref(0.10)
 const flux = ref(0)
+const samplingSteps = ref(DEFAULT_SAMPLING_STEPS)
 const prompt = ref('')
 const manifest = ref([])
 const frame = ref('')
@@ -75,7 +76,7 @@ const validOptions = computed(() => Number.isInteger(analysisEdge.value) && anal
 const canRepair = computed(() => ready.value && validOutput.value && validOptions.value &&
     selected.value.length > 0 && selected.value.length <= maxRegions && selected.value.every(validBox) &&
     (donor.value || flux.value > 0) && Number.isInteger(flux.value) && flux.value >= 0 && flux.value <= 50 &&
-    donor.value !== baseline.value)
+    (flux.value === 0 || validSamplingSteps(samplingSteps.value)) && donor.value !== baseline.value)
 const reportMatches = computed(() => report.value?.complete && report.value?.input_project === input.value &&
     report.value?.baseline_project === baseline.value && report.value?.output_project === previewProject.value)
 const px = x => x == null ? '—' : x.toFixed(2)
@@ -355,6 +356,7 @@ function runRepair()
     previewProject.value = output.value
     emit('submit', { stage: 'local_repair', project: input.value, baseline: baseline.value,
         donor: donor.value, output: output.value, analysis_edge: analysisEdge.value, max_flux_calls: flux.value,
+        sampling_steps: flux.value > 0 ? samplingSteps.value : DEFAULT_SAMPLING_STEPS,
         prompt: prompt.value, regions: selected.value.map(({ frame, x, y, width, height }) => ({ frame, x, y, width, height })) })
 }
 
@@ -486,7 +488,11 @@ onUnmounted(() =>
                     <label>Reuse donor FLUX project<select v-model="donor" :disabled="locked"><option value="">Generate new donor (requires FLUX budget)</option><option v-for="p in projects.filter(p => p !== baseline)" :key="p">{{ p }}</option></select></label>
                     <label>New preview project<input v-model.trim="output" :disabled="locked" maxlength="180" placeholder="video_1_adaptive_local"></label>
                 </div>
-                <div class="form-row"><label>Max new FLUX calls (0 = reuse only)<input v-model.number="flux" :disabled="locked" type="number" min="0" max="50"></label><label v-if="flux > 0">Optional prompt override<input v-model="prompt" :disabled="locked" maxlength="16000" placeholder="Use baseline generation prompt"></label></div>
+                <div class="form-row">
+                    <label>Max new FLUX calls (0 = reuse only)<input v-model.number="flux" :disabled="locked" type="number" min="0" max="50"></label>
+                    <label v-if="flux > 0">Sampling steps<input v-model.number="samplingSteps" :disabled="locked" type="number" min="1" :max="MAX_SAMPLING_STEPS" step="1"></label>
+                </div>
+                <label v-if="flux > 0">Optional prompt override<input v-model="prompt" :disabled="locked" maxlength="16000" placeholder="Use baseline generation prompt"></label>
                 <p class="small muted">A donor must have the same resolution. If a donor frame is missing, an explicitly budgeted FLUX call renders a full donor internally, then only the approved pixels are composited. Local alignment and a narrow inside-edge feather reduce seams.</p>
                 <div class="form-actions"><span class="small muted">{{ new Set(selected.map(r => r.frame)).size }} frames · {{ selected.length }} regions</span><button class="primary" :disabled="!canRepair" @click="runRepair">Fix selected regions</button></div>
             </div>

@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { api } from '../api.js'
-import { stages } from '../workflow.js'
+import { stages, DEFAULT_SAMPLING_STEPS, MAX_SAMPLING_STEPS, validSamplingSteps } from '../workflow.js'
 
 const props = defineProps({
     workspace: { type: Object, required: true },
@@ -22,6 +22,7 @@ const form = reactive({
     first_frame: 0,
     last_frame: 23,
     long_edge: 1024,
+    sampling_steps: DEFAULT_SAMPLING_STEPS,
     prompt: '',
 })
 
@@ -210,6 +211,7 @@ const validation = computed(() =>
     if (!validInt(form.first_frame, 0, last) || !validInt(form.last_frame, form.first_frame, last))
         return 'Choose a valid inclusive frame range (0–' + last + ').'
     if (!validInt(form.long_edge, 128, 2048) || form.long_edge % 32 !== 0) return 'Long edge must be a multiple of 32 between 128 and 2048.'
+    if (!validSamplingSteps(form.sampling_steps)) return 'Sampling steps must be an integer from 1 to 100.'
     if (new TextEncoder().encode(form.prompt).length > 16000) return 'Prompt is too long (16,000 UTF-8 bytes maximum).'
     return ''
 })
@@ -243,6 +245,7 @@ function submit()
             first_frame: form.first_frame,
             last_frame: form.last_frame,
             long_edge: form.long_edge,
+            sampling_steps: form.sampling_steps,
             prompt: form.prompt,
         })
     }
@@ -348,9 +351,14 @@ function submit()
                         </span>
                         <button type="button" class="text-button" :disabled="!frameCount || frameCountPending" @click="selectAllFrames">All frames</button>
                     </div>
-                    <label>Long edge (pixels)
-                        <input v-model.number="form.long_edge" required type="number" min="128" max="2048" step="32" />
-                    </label>
+                    <div class="form-row">
+                        <label>Long edge (pixels)
+                            <input v-model.number="form.long_edge" required type="number" min="128" max="2048" step="32" />
+                        </label>
+                        <label>Sampling steps
+                            <input v-model.number="form.sampling_steps" required type="number" min="1" :max="MAX_SAMPLING_STEPS" step="1" />
+                        </label>
+                    </div>
                     <p class="field-note">Use 1024 for testing or 1920 for HD; exact dimensions depend on model alignment and source aspect ratio.</p>
                     <label>Prompt
                         <textarea v-model="form.prompt" rows="4" maxlength="16000" placeholder="Leave blank to use the C++ engine’s default cartoon prompt." />

@@ -186,6 +186,8 @@ JobRequest parse_job(const std::string& text)
             static_cast<std::size_t>(read_number(body, "last_frame", 0, 99999999))};
     }
     job.long_edge = static_cast<int>(read_number(body, "long_edge", 1024, 2048));
+    job.sampling_steps = SamplingSettings::validate(static_cast<int>(read_number(body,
+        "sampling_steps", SamplingSettings::DEFAULT_STEPS, SamplingSettings::MAX_STEPS)));
 
     job.max_pairs = static_cast<std::size_t>(read_number(body, "max_pairs", 24, 50000));
     job.analysis_edge = static_cast<int>(read_number(body, "analysis_edge", 640, 1280));

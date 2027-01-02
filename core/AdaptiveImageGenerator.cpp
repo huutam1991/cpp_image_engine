@@ -3,6 +3,7 @@
 #include "ForegroundBackgroundEngine.hpp"
 #include "MotionPropagationEngine.hpp"
 #include "BatchImageGenerator.hpp"
+#include "SamplingSettings.hpp"
 #include "SceneDetector.hpp"
 #include "TemporalConsistencyEngine.hpp"
 #include "EbSynthEngine.hpp"
@@ -283,6 +284,7 @@ int AdaptiveImageGenerator::run(const fs::path& input, const fs::path& baseline,
         {"propagated_frames", 0}, {"review", 0},
         {"min_coverage", min_coverage}, {"analysis_edge", analysis_edge},
         {"generation_prompt", actual_prompt},
+        {"new_anchor_sampling_steps", SamplingSettings::from_environment()},
         {"motion_mode", motion_mode}, {"raft_device", learned ? Json(RaftWorker::device()) : Json(nullptr)},
         {"raft_pair_calls", 0}, {"ebsynth_calls", 0}, {"ebsynth_seconds", 0.0},
         {"generation_seconds", 0.0},

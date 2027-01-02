@@ -1,3 +1,7 @@
+export const DEFAULT_SAMPLING_STEPS = 16
+export const MAX_SAMPLING_STEPS = 100
+export const validSamplingSteps = value => Number.isInteger(value) && value >= 1 && value <= MAX_SAMPLING_STEPS
+
 export const stages = [
     { key: 'download', name: 'Download video', module: 'VideoDownloader', description: 'Save the highest available video stream.' },
     { key: 'extract', name: 'Extract frames', module: 'VideoFrameExtractor', description: 'Export lossless PNG frames at the original resolution.' },

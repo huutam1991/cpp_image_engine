@@ -1,5 +1,6 @@
 #include "BatchImageGenerator.hpp"
 #include "BatchOutputPolicy.hpp"
+#include "SamplingSettings.hpp"
 #include "SceneDetector.hpp"
 
 #include <stable-diffusion.h>
@@ -126,7 +127,6 @@ public:
 };
 
 constexpr int SEED = 42;
-constexpr int STEPS = 16;
 
 using Opt = std::unique_ptr<sd_opt_t, decltype(&sd_opt_free)>;
 using Ctx = std::unique_ptr<sd_ctx_t, decltype(&sd_ctx_free)>;
@@ -172,10 +172,12 @@ class FluxImageGenerator
     std::string prompt_;
     int long_edge_;
     std::int64_t seed_;
+    int sampling_steps_;
 
 public:
-    FluxImageGenerator(const std::string& prompt, int long_edge, std::int64_t seed = SEED)
-        : prompt_(prompt), long_edge_(long_edge), seed_(seed)
+    FluxImageGenerator(const std::string& prompt, int long_edge, std::int64_t seed, int sampling_steps)
+        : prompt_(prompt), long_edge_(long_edge), seed_(seed),
+          sampling_steps_(SamplingSettings::validate(sampling_steps))
     {
         validate_long_edge(long_edge);
 
@@ -274,13 +276,13 @@ public:
         check(sd_opt_set_int(gen.get(), "width", size.width), "width");
         check(sd_opt_set_int(gen.get(), "height", size.height), "height");
         check(sd_opt_set_int(gen.get(), "seed", seed_), "seed");
-        check(sd_opt_set_int(gen.get(), "sample.steps", STEPS), "sample.steps");
+        check(sd_opt_set_int(gen.get(), "sample.steps", sampling_steps_), "sample.steps");
         check(sd_opt_set_string(gen.get(), "sample.method", "euler"), "sample.method");
         check(sd_opt_set_float(gen.get(), "sample.guidance.txt_cfg", 1.0), "CFG");
         check(sd_opt_set_bool(gen.get(), "vae_tiling.enabled", true), "VAE tiling");
 
         std::cout << "FLUX 3 Image Klein Q4_K: " << size.width << "x" << size.height
-                  << ", " << STEPS << " steps, seed " << seed_ << '\n' << std::flush;
+                  << ", " << sampling_steps_ << " steps, seed " << seed_ << '\n' << std::flush;
 
         Result result(nullptr, sd_result_free);
 
@@ -348,7 +350,8 @@ std::string batch_settings(const fs::path& input_dir,
                            int long_edge,
                            const cv::Size& size,
                            const std::string& prompt,
-                           const std::vector<SceneRange>& scenes)
+                           const std::vector<SceneRange>& scenes,
+                           int sampling_steps)
 {
     std::ostringstream out;
     out << "batch_format=1\n"
@@ -357,7 +360,7 @@ std::string batch_settings(const fs::path& input_dir,
         << "long_edge=" << long_edge << '\n'
         << "size=" << size.width << 'x' << size.height << '\n'
         << "seed=" << SEED << '\n'
-        << "steps=" << STEPS << '\n'
+        << "steps=" << sampling_steps << '\n'
         << "model_dir=" << std::quoted(env_or("MODEL_DIR", "/mnt/d/ai_models")) << '\n'
         << "prompt=" << std::quoted(prompt) << '\n';
 
@@ -394,7 +397,7 @@ int BatchImageGenerator::generate_single(
 
     const cv::Mat source = read_image(input);
     GpuMonitor monitor;
-    FluxImageGenerator generator(prompt, long_edge, seed);
+    FluxImageGenerator generator(prompt, long_edge, seed, SamplingSettings::from_environment());
     const cv::Mat image = generator.generate(source, runs);
 
     if (output.has_parent_path())
@@ -431,8 +434,9 @@ int generate_frames(
 
     const cv::Mat first = read_image(frames[range.first]);
     const cv::Size size = aligned_size(first, long_edge);
+    const int sampling_steps = SamplingSettings::from_environment();
     const auto settings = batch_settings(input_dir, frames.size(), long_edge,
-                                         size, prompt, scenes);
+                                         size, prompt, scenes, sampling_steps);
 
     // Preflight selected destinations, without touching any unselected frames.
     for (std::size_t i = range.first; i <= range.last; ++i)
@@ -450,7 +454,7 @@ int generate_frames(
 
     std::cout << "Batch: " << limit << "/" << frames.size() << " frames, "
               << scenes.size() << " scenes, " << size.width << "x" << size.height
-              << ", fixed seed " << SEED << '\n'
+              << ", " << sampling_steps << " steps, fixed seed " << SEED << '\n'
               << "Frame range: " << range.first << "-" << range.last
               << (overwrite ? " (overwrite existing)" : " (resume missing frames)") << '\n';
 
@@ -500,7 +504,7 @@ int generate_frames(
             if (!generator)
             {
                 monitor = std::make_unique<GpuMonitor>();
-                generator = std::make_unique<FluxImageGenerator>(prompt, long_edge);
+                generator = std::make_unique<FluxImageGenerator>(prompt, long_edge, SEED, sampling_steps);
             }
 
             std::cout << '[' << (i - range.first + 1) << '/' << limit << "] "

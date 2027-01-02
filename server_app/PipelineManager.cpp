@@ -11,6 +11,7 @@
 #include <spawn.h>
 #include <stdexcept>
 #include <system_error>
+#include <string_view>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -444,6 +445,7 @@ std::vector<std::string> PipelineManager::make_command(const JobRequest& r) cons
 std::uint64_t PipelineManager::submit(const JobRequest& request)
 {
     auto job = std::make_shared<Job>();
+    job->sampling_steps = SamplingSettings::validate(request.sampling_steps);
     job->args = make_command(request);
     job->snapshot.stage = request.stage;
     job->snapshot.project = request.project;
@@ -719,9 +721,24 @@ int PipelineManager::execute(const std::shared_ptr<Job>& job)
 
     argv.push_back(nullptr);
 
+    // Each queued job owns its own sampling setting. Do not mutate the
+    // server process environment, which is shared with other threads/jobs.
+    const std::string prefix = std::string(SamplingSettings::ENV_NAME) + "=";
+    std::string steps_env = prefix + std::to_string(job->sampling_steps);
+    std::vector<char*> worker_env;
+    for (char** entry = environ; *entry; ++entry)
+    {
+        if (!std::string_view(*entry).starts_with(prefix))
+        {
+            worker_env.push_back(*entry);
+        }
+    }
+    worker_env.push_back(steps_env.data());
+    worker_env.push_back(nullptr);
+
     pid_t pid = 0;
     check_spawn(posix_spawn(&pid, argv[0], &actions.value, &attrs.value,
-                            argv.data(), environ), "start engine worker");
+                            argv.data(), worker_env.data()), "start engine worker");
 
     write_end.close_now();
 

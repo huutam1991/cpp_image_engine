@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from '../api.js'
-import { activeState, progress } from '../workflow.js'
+import { activeState, progress, DEFAULT_SAMPLING_STEPS, MAX_SAMPLING_STEPS, validSamplingSteps } from '../workflow.js'
 import FrameSequencePlayer from './FrameSequencePlayer.vue'
 
 const props = defineProps({
@@ -21,6 +21,7 @@ const selection = ref(props.preset?.frame || 'all')
 const maxRepairs = ref(0)
 const allowFlux = ref(false)
 const maxFlux = ref(2)
+const samplingSteps = ref(DEFAULT_SAMPLING_STEPS)
 const prompt = ref('')
 const baselineReport = ref(null)
 const reviewPage = ref(0)
@@ -61,6 +62,7 @@ const canRun = computed(() => props.connected && !props.submitting && !busy.valu
     input.value && baseline.value && validOutput.value && !outputExists.value &&
     output.value !== baseline.value && baselineReport.value?.complete &&
     baselineReport.value.review > 0 && !baselineLoading.value &&
+    (!allowFlux.value || validSamplingSteps(samplingSteps.value)) &&
     (selection.value === 'all' || /^frame_\d{8}\.png$/.test(selection.value)))
 
 function suggestedName()
@@ -206,6 +208,7 @@ function run()
         output: output.value, selected_frame: selection.value,
         max_repairs: selection.value === 'all' ? Number(maxRepairs.value) : 1,
         max_flux_calls: allowFlux.value ? Number(maxFlux.value) : 0,
+        sampling_steps: allowFlux.value ? samplingSteps.value : DEFAULT_SAMPLING_STEPS,
         prompt: allowFlux.value ? prompt.value : '',
     })
 }
@@ -246,6 +249,7 @@ function play(row)
                     <label class="analysis-check"><input type="checkbox" v-model="allowFlux"> Allow FLUX fallback for unresolved frames</label>
                     <template v-if="allowFlux">
                         <label>Maximum FLUX calls<input v-model.number="maxFlux" type="number" min="1" max="50" step="1" required></label>
+                        <label>Sampling steps<input v-model.number="samplingSteps" required type="number" min="1" :max="MAX_SAMPLING_STEPS" step="1" /></label>
                         <label>Generation prompt override (optional)<textarea v-model="prompt" maxlength="16000" placeholder="Uses the baseline batch prompt if empty."></textarea></label>
                     </template>
                     <p class="small muted">The engine tries motion warping first. It checks both neighboring pairs and keeps the old frame when confidence or improvement is insufficient.</p>
